@@ -1,6 +1,6 @@
 (function initSettings(global) {
   const LEGACY_STORAGE_KEYS = ["enabledOnWatchPlaylist"];
-  const CHANNEL_VIDEO_PAGE_PATH_PATTERN = /^\/(?:@[^/]+|channel\/[^/]+|user\/[^/]+|c\/[^/]+)(?:\/(?:featured|videos))?\/?$/;
+  const CHANNEL_VIDEO_PAGE_PATH_PATTERN = /^\/(?:@[^/]+|channel\/[^/]+|user\/[^/]+|c\/[^/]+)(?:\/(?:featured|videos|shorts))?\/?$/;
   const STORAGE_KEY_ORDER = [
     "enabledGlobally",
     "thresholdPercent",
@@ -73,7 +73,7 @@
       return "home";
     }
 
-    if (pathname === "/feed/subscriptions") {
+    if (pathname === "/feed/subscriptions" || pathname === "/feed/subscriptions/shorts") {
       return "subscriptions";
     }
 

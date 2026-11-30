@@ -417,3 +417,32 @@ test("notePlayback during an in-flight sync keeps the higher percent", async () 
   assert.equal(next.percents.UrlShort111, 100);
   assert.equal(next.syncLockUntil, 0);
 });
+
+function loadSettings() {
+  const context = {
+    console,
+    chrome: {},
+    location: { href: "https://www.youtube.com/" },
+    globalThis: null,
+  };
+  context.globalThis = context;
+  // Node 24 vm.createContext has no URL, and strict deepEqual rejects objects
+  // created in that realm. Run in this realm and pass the context as globalThis.
+  new Function(
+    "globalThis",
+    "console",
+    fs.readFileSync(path.join(__dirname, "..", "settings.js"), "utf8"),
+  )(context, console);
+  return context.YAWTSettings;
+}
+
+test("Shorts tabs use the existing Subscriptions and channel scopes", () => {
+  const { getPageScope } = loadSettings();
+  assert.equal(getPageScope("https://www.youtube.com/feed/subscriptions/shorts"), "subscriptions");
+  for (const path of ["/@name/shorts", "/channel/UC1234567890123456789012/shorts", "/user/name/shorts", "/c/name/shorts"]) {
+    assert.equal(getPageScope("https://www.youtube.com" + path), "channelVideos");
+  }
+  assert.equal(getPageScope("https://www.youtube.com/@name/posts"), "unsupported");
+  assert.equal(getPageScope("https://www.youtube.com/feed/history"), "unsupported");
+  assert.equal(getPageScope("https://www.youtube.com/shorts/ReelShort11"), "unsupported");
+});
