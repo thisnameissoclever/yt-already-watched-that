@@ -32,6 +32,7 @@
       ],
       "js": [
         "settings.js",
+        "watched-shorts.js",
         "content-script.js"
       ],
       "run_at": "document_idle"

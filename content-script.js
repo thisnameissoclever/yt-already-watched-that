@@ -68,6 +68,7 @@
   ]);
 
   let activeSettings = { ...DEFAULT_SETTINGS };
+  let watchedShortPercents = {};
   let scanTimerId = null;
   let lastSeenUrl = global.location.href;
   let currentPageScope = getPageScope();
@@ -944,6 +945,21 @@
     };
   }
 
+  function getShortsHideRoots() {
+    return Array.from(document.querySelectorAll(SHORTS_ROOT_SELECTOR)).filter((root) => {
+      if (root.parentElement?.closest(SHORTS_ROOT_SELECTOR)) {
+        return false;
+      }
+      return Boolean(root.querySelector(SHORTS_LINK_SELECTOR));
+    });
+  }
+
+  function shouldHideShort(root, settings) {
+    const videoId = getShortsVideoId(root);
+    const percent = videoId ? watchedShortPercents[videoId] : undefined;
+    return typeof percent === "number" && percent >= settings.thresholdPercent;
+  }
+
   function scanPage() {
     scanTimerId = null;
     const pageScope = getPageScope();
@@ -957,23 +973,16 @@
       clearAllShortsMetadataState();
     }
 
-    syncShortsMetadata(activeSettings, pageScope);
-
-    if (!activeSettings.enabledGlobally || !SUPPORTED_PAGE_SCOPES.has(pageScope)) {
+    if (!activeSettings.enabledGlobally || !SUPPORTED_PAGE_SCOPES.has(pageScope) || pageRevealActive) {
       currentHiddenCount = 0;
       clearAllManagedState();
-      return;
-    }
-
-    if (pageRevealActive) {
-      currentHiddenCount = 0;
-      clearAllManagedState();
+      syncShortsMetadata(activeSettings, pageScope);
       return;
     }
 
     ensureStyles();
 
-    let hiddenCount = 0;
+    const hiddenRoots = new Set();
 
     getCandidateRoots().forEach((root) => {
       if (!isFilteringEnabledForRoot(root, activeSettings, pageScope)) {
@@ -983,13 +992,27 @@
 
       const hideRoot = shouldHideRoot(root, activeSettings);
       applyVisibility(root, hideRoot);
-
       if (hideRoot) {
-        hiddenCount += 1;
+        hiddenRoots.add(root);
       }
     });
 
-    currentHiddenCount = hiddenCount;
+    getShortsHideRoots().forEach((root) => {
+      if (!isFilteringEnabledForRoot(root, activeSettings, pageScope)) {
+        clearRootState(root);
+        return;
+      }
+
+      const hideRoot = shouldHideShort(root, activeSettings) ||
+        root.getAttribute(HIDDEN_ATTRIBUTE) === "true";
+      applyVisibility(root, hideRoot);
+      if (hideRoot) {
+        hiddenRoots.add(root);
+      }
+    });
+
+    currentHiddenCount = hiddenRoots.size;
+    syncShortsMetadata(activeSettings, pageScope);
   }
 
   function scheduleScan() {
@@ -1059,7 +1082,6 @@
 
   async function start() {
     activeSettings = await readSettings();
-    ensureStyles();
     attachNavigationListeners();
     attachMutationObserver();
     attachMessageListener();
@@ -1067,6 +1089,15 @@
       activeSettings = await readSettings();
       scheduleScan();
     });
+    watchedShortPercents = (await global.YAWTWatchedShorts.loadRecord()).percents;
+    chrome.storage.onChanged.addListener((changes, areaName) => {
+      if (areaName !== "local" || !changes[global.YAWTWatchedShorts.STORAGE_KEY]) {
+        return;
+      }
+      watchedShortPercents = changes[global.YAWTWatchedShorts.STORAGE_KEY].newValue?.percents ?? {};
+      scheduleScan();
+    });
+    scanPage();
     scheduleScan();
   }
 

@@ -58,6 +58,20 @@ async function setSettings(values) {
   await options.evaluate((values) => chrome.storage.sync.set(values), values);
 }
 
+async function storeShorts(percents) {
+  await options.evaluate(async (percents) => {
+    await chrome.storage.local.set({
+      watchedShorts: {
+        percents,
+        continuationToken: null,
+        backfillComplete: true,
+        lastRecentFetchAt: Date.now(),
+        syncLockUntil: 0,
+      },
+    });
+  }, percents);
+}
+
 before(async () => {
   browser = await chromium.launchPersistentContext("", {
     channel: "chromium",
@@ -482,4 +496,56 @@ test("older saved playlist settings survive an upgrade", async () => {
   await options.reload();
   await options.getByText("50%", { exact: true }).waitFor();
   assert.equal(await options.locator("#enabledOnWatchPagePlaylist").isChecked(), false);
+});
+
+test("stored Shorts hide at the threshold, count once, and skip metadata", async () => {
+  metadataRequests = [];
+  await storeShorts({ aaaaaaaaaaa: 100, bbbbbbbbbbb: 50 });
+  await setSettings({ thresholdPercent: 100, showShortsPublishDates: true });
+  const popup = await browser.newPage();
+  try {
+    await openYouTube("/", '<script>window.fixture={"INNERTUBE_API_KEY":"fixture",' +
+      '"INNERTUBE_CLIENT_VERSION":"fixture"};</script>' +
+      '<yt-shorts-lockup-view-model id="aaaaaaaaaaa" style="width:160px;height:240px"><a href="/shorts/aaaaaaaaaaa">' +
+      '<yt-shorts-lockup-view-model id="nested_short"><a href="/shorts/aaaaaaaaaaa"></a>' +
+      "</yt-shorts-lockup-view-model></a></yt-shorts-lockup-view-model>" +
+      short("bbbbbbbbbbb"));
+    await expectHidden("aaaaaaaaaaa", true);
+    await expectHidden("bbbbbbbbbbb", false);
+    assert.equal(await youtube.locator("#nested_short").getAttribute("data-yawt-hidden"), null);
+    await popup.goto(extensionUrl + "/popup.html");
+    await youtube.bringToFront();
+    await popup.reload();
+    await popup.getByText("1 watched video hidden on this page.", { exact: true }).waitFor();
+    assert.deepEqual(metadataRequests, ["player", "/shorts/bbbbbbbbbbb"]);
+
+    await popup.locator("#thresholdPercent").fill("50");
+    await expectHidden("bbbbbbbbbbb", true);
+    await popup.locator("#thresholdPercent").fill("0");
+    await expectHidden("aaaaaaaaaaa", true);
+    await popup.locator("#revealHidden").click();
+    await expectHidden("aaaaaaaaaaa", false);
+    await expectHidden("bbbbbbbbbbb", false);
+  } finally {
+    await popup.close();
+    await setSettings({ thresholdPercent: 70, showShortsPublishDates: true });
+    await options.evaluate(() => chrome.storage.local.remove("watchedShorts"));
+  }
+});
+
+test("a card hides when either the progress bar or the stored Short matches", async () => {
+  await storeShorts({ ccccccccccc: 100 });
+  await setSettings({ thresholdPercent: 70 });
+  try {
+    await openYouTube("/", card("yt-lockup-view-model", "watchedbar1", "lockup", 90) +
+      '<yt-lockup-view-model id="ccccccccccc"><a href="/watch?v=ccccccccccc">watch</a>' +
+      '<a href="/shorts/ccccccccccc">short</a>' +
+      '<yt-thumbnail-overlay-progress-bar-view-model><div class="ytThumbnailOverlayProgressBarHostWatchedProgressBarSegment" style="width: 10%"></div>' +
+      "</yt-thumbnail-overlay-progress-bar-view-model></yt-lockup-view-model>");
+    await expectHidden("watchedbar1", true);
+    await expectHidden("ccccccccccc", true);
+  } finally {
+    await setSettings({ thresholdPercent: 70 });
+    await options.evaluate(() => chrome.storage.local.remove("watchedShorts"));
+  }
 });
