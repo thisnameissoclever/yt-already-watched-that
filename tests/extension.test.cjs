@@ -564,3 +564,44 @@ test("a stored Short reappears when the threshold rises above its percent", asyn
     await options.evaluate(() => chrome.storage.local.remove("watchedShorts"));
   }
 });
+
+test("Shorts tabs follow their page toggles, and History and the player stay visible", async () => {
+  await storeShorts({ aaaaaaaaaaa: 100 });
+  await setSettings({
+    thresholdPercent: 70,
+    enabledOnSearchResults: false,
+    enabledOnChannelVideos: true,
+    enabledOnSubscriptions: true,
+  });
+  try {
+    await openYouTube("/results?search_query=woodworking", short("aaaaaaaaaaa"));
+    await expectHidden("aaaaaaaaaaa", false);
+    await setSettings({ enabledOnSearchResults: true });
+    await expectHidden("aaaaaaaaaaa", true);
+    await setSettings({ enabledOnSearchResults: false });
+
+    await openYouTube("/@name/shorts", short("aaaaaaaaaaa"));
+    await expectHidden("aaaaaaaaaaa", true);
+    await setSettings({ enabledOnChannelVideos: false });
+    await expectHidden("aaaaaaaaaaa", false);
+    await setSettings({ enabledOnChannelVideos: true });
+
+    await openYouTube("/feed/subscriptions/shorts", short("aaaaaaaaaaa"));
+    await expectHidden("aaaaaaaaaaa", true);
+    await setSettings({ enabledOnSubscriptions: false });
+    await expectHidden("aaaaaaaaaaa", false);
+
+    await openYouTube("/feed/history", short("aaaaaaaaaaa"));
+    await expectHidden("aaaaaaaaaaa", false);
+    await openYouTube("/shorts/aaaaaaaaaaa", '<ytd-shorts id="aaaaaaaaaaa"><a href="/shorts/aaaaaaaaaaa">current</a></ytd-shorts>');
+    await expectHidden("aaaaaaaaaaa", false);
+  } finally {
+    await setSettings({
+      enabledOnSearchResults: false,
+      enabledOnChannelVideos: true,
+      enabledOnSubscriptions: true,
+      thresholdPercent: 70,
+    });
+    await options.evaluate(() => chrome.storage.local.remove("watchedShorts"));
+  }
+});
