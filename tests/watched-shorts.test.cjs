@@ -121,3 +121,224 @@ test("shouldWritePlayback writes a crossing, a finished lap, and a 2 second samp
     previousPercent: 10, nextPercent: 20, thresholdPercent: 70, elapsedMs: 2000,
   }), true);
 });
+
+function createChrome(initial = {}) {
+  const data = structuredClone(initial);
+  return {
+    storage: {
+      local: {
+        async get(key) {
+          return { [key]: structuredClone(data[key]) };
+        },
+        async set(values) {
+          Object.assign(data, structuredClone(values));
+        },
+      },
+    },
+  };
+}
+
+function loadWatchedShortsWithChrome(chrome) {
+  const context = { console, chrome, globalThis: null };
+  context.globalThis = context;
+  // Node 24 strict deepEqual rejects objects created by vm.createContext.
+  // Run in this realm and close over chrome so storage.local stays reachable.
+  new Function(
+    "globalThis",
+    "console",
+    "chrome",
+    fs.readFileSync(path.join(__dirname, "..", "watched-shorts.js"), "utf8"),
+  )(context, console, chrome);
+  return context.YAWTWatchedShorts;
+}
+
+function historyPage(ids, token) {
+  return {
+    contents: ids.map((id) => ({
+      videoRenderer: {
+        videoId: id,
+        navigationEndpoint: { reelWatchEndpoint: { videoId: id } },
+      },
+    })),
+    ...(token ? {
+      continuationItemRenderer: {
+        continuationEndpoint: { continuationCommand: { token } },
+      },
+    } : {}),
+  };
+}
+
+function createFetch(pages) {
+  const requests = [];
+  const fetchImpl = async (_url, init) => {
+    requests.push(JSON.parse(init.body));
+    const page = pages.shift();
+    if (!page) {
+      return { ok: false, status: 500, async json() { throw new Error("no page"); } };
+    }
+    return page;
+  };
+  return { fetchImpl, requests };
+}
+
+function okPage(json) {
+  return { ok: true, status: 200, async json() { return json; } };
+}
+
+test("syncHistory merges history at 100, keeps the backfill token, and stops after 20 pages", async () => {
+  const chrome = createChrome();
+  const api = loadWatchedShortsWithChrome(chrome);
+  const pages = [okPage(historyPage(["ReelShort11"], "backfill-1"))];
+  for (let index = 1; index <= 20; index += 1) {
+    const token = index === 20 ? null : "backfill-" + (index + 1);
+    pages.push(okPage(historyPage(["P" + String(index).padStart(10, "0")], token)));
+  }
+  pages.push(okPage(historyPage(["PastBudget1"], "should-not-run")));
+  const { fetchImpl, requests } = createFetch(pages);
+
+  const first = await api.syncHistory({
+    apiKey: "fixture",
+    clientVersion: "fixture",
+    reason: "startup",
+    fetchImpl,
+    now: 1_000,
+  });
+
+  assert.equal(first.percents.ReelShort11, 100);
+  assert.equal(first.percents.P0000000001, 100);
+  assert.equal(first.percents.PastBudget1, undefined);
+  assert.equal(first.continuationToken, null);
+  assert.equal(first.backfillComplete, true);
+  assert.equal(first.lastRecentFetchAt, 1_000);
+  assert.equal(first.syncLockUntil, 0);
+  assert.equal(requests.length, 21);
+  assert.equal(requests[0].browseId, "FEhistory");
+  assert.equal(requests[0].continuation, undefined);
+  assert.equal(requests[1].continuation, "backfill-1");
+  assert.equal(requests[0].context.client.clientName, "WEB");
+  assert.equal(requests[0].context.client.clientVersion, "fixture");
+});
+
+test("a recent refresh does not move an existing backfill cursor", async () => {
+  const chrome = createChrome({
+    watchedShorts: {
+      percents: { ReelShort11: 100 },
+      continuationToken: "saved-token",
+      backfillComplete: false,
+      lastRecentFetchAt: 0,
+      syncLockUntil: 0,
+    },
+  });
+  const api = loadWatchedShortsWithChrome(chrome);
+  const { fetchImpl, requests } = createFetch([
+    okPage(historyPage(["UrlShort111"], "newest-token")),
+    { ok: false, status: 500, async json() { return { error: true }; } },
+  ]);
+
+  const next = await api.syncHistory({
+    apiKey: "fixture",
+    clientVersion: "fixture",
+    reason: "interval",
+    fetchImpl,
+    now: 2_000,
+  });
+
+  assert.equal(next.percents.ReelShort11, 100);
+  assert.equal(next.percents.UrlShort111, 100);
+  assert.equal(next.continuationToken, "saved-token");
+  assert.equal(next.backfillComplete, false);
+  assert.equal(requests[1].continuation, "saved-token");
+  assert.deepEqual(requests[1].browseId, undefined);
+});
+
+test("an unrecognized history page leaves the saved record alone", async () => {
+  const saved = {
+    percents: { ReelShort11: 100 },
+    continuationToken: "saved-token",
+    backfillComplete: false,
+    lastRecentFetchAt: 0,
+    syncLockUntil: 0,
+  };
+  const chrome = createChrome({ watchedShorts: saved });
+  const api = loadWatchedShortsWithChrome(chrome);
+  const { fetchImpl, requests } = createFetch([
+    okPage({ responseContext: {} }),
+  ]);
+
+  const next = await api.syncHistory({
+    apiKey: "fixture",
+    clientVersion: "fixture",
+    reason: "startup",
+    fetchImpl,
+    now: 1_000,
+  });
+
+  assert.equal(requests.length >= 1, true);
+  assert.equal(next.percents.ReelShort11, 100);
+  assert.equal(next.continuationToken, "saved-token");
+  assert.equal(next.backfillComplete, false);
+  assert.equal(next.lastRecentFetchAt, 0);
+});
+
+test("notePlayback never lowers a stored percent and a held lock skips sync", async () => {
+  const chrome = createChrome({
+    watchedShorts: {
+      percents: { ReelShort11: 100 },
+      continuationToken: null,
+      backfillComplete: true,
+      lastRecentFetchAt: 10_000,
+      syncLockUntil: 20_000,
+    },
+  });
+  const api = loadWatchedShortsWithChrome(chrome);
+  await api.notePlayback("ReelShort11", 40);
+  await api.notePlayback("UrlShort111", 40);
+  const { fetchImpl, requests } = createFetch([]);
+  const skipped = await api.syncHistory({
+    apiKey: "fixture",
+    clientVersion: "fixture",
+    reason: "startup",
+    fetchImpl,
+    now: 15_000,
+  });
+
+  assert.equal(skipped.percents.ReelShort11, 100);
+  assert.equal(skipped.percents.UrlShort111, 40);
+  assert.equal(requests.length, 0);
+});
+
+test("leaving the player refreshes recent history after 30 seconds without resetting a fresh 10 minute cursor", async () => {
+  const chrome = createChrome({
+    watchedShorts: {
+      percents: {},
+      continuationToken: "saved-token",
+      backfillComplete: true,
+      lastRecentFetchAt: 1_000,
+      syncLockUntil: 0,
+    },
+  });
+  const api = loadWatchedShortsWithChrome(chrome);
+  const early = createFetch([okPage(historyPage(["ReelShort11"], "ignored"))]);
+  await api.syncHistory({
+    apiKey: "fixture",
+    clientVersion: "fixture",
+    reason: "leave",
+    fetchImpl: early.fetchImpl,
+    now: 20_000,
+  });
+  assert.equal(early.requests.length, 0);
+
+  const due = createFetch([okPage(historyPage(["ReelShort11"], "ignored"))]);
+  const next = await api.syncHistory({
+    apiKey: "fixture",
+    clientVersion: "fixture",
+    reason: "leave",
+    fetchImpl: due.fetchImpl,
+    now: 31_000,
+  });
+  assert.equal(due.requests.length, 1);
+  assert.equal(due.requests[0].browseId, "FEhistory");
+  assert.equal(next.continuationToken, "saved-token");
+  assert.equal(next.backfillComplete, true);
+  assert.equal(next.percents.ReelShort11, 100);
+});

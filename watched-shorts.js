@@ -2,6 +2,11 @@
   const VIDEO_ID_PATTERN = /^[A-Za-z0-9_-]{11}$/;
   const SHORTS_URL_PATTERN = /\/shorts\/([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])/;
   const PLAYBACK_WRITE_INTERVAL_MS = 2000;
+  const STORAGE_KEY = "watchedShorts";
+  const HISTORY_PAGE_BUDGET = 20;
+  const RECENT_FETCH_INTERVAL_MS = 10 * 60 * 1000;
+  const LEAVE_FETCH_INTERVAL_MS = 30 * 1000;
+  const SYNC_LOCK_MS = 2 * 60 * 1000;
 
   function isVideoId(value) {
     return typeof value === "string" && VIDEO_ID_PATTERN.test(value);
@@ -214,10 +219,191 @@
     return elapsedMs >= PLAYBACK_WRITE_INTERVAL_MS;
   }
 
+  function emptyRecord() {
+    return {
+      percents: {},
+      continuationToken: null,
+      backfillComplete: false,
+      lastRecentFetchAt: 0,
+      syncLockUntil: 0,
+    };
+  }
+
+  function storedPercent(value) {
+    const numeric = Number(value);
+    if (!Number.isFinite(numeric)) {
+      return null;
+    }
+    const percent = Math.floor(numeric);
+    if (percent < 1) {
+      return null;
+    }
+    return Math.min(100, percent);
+  }
+
+  function normalizeRecord(value) {
+    const record = emptyRecord();
+    if (!value || typeof value !== "object") {
+      return record;
+    }
+    for (const [id, percent] of Object.entries(value.percents ?? {})) {
+      const stored = isVideoId(id) ? storedPercent(percent) : null;
+      if (stored !== null) {
+        record.percents[id] = stored;
+      }
+    }
+    record.continuationToken = typeof value.continuationToken === "string" && value.continuationToken
+      ? value.continuationToken
+      : null;
+    record.backfillComplete = value.backfillComplete === true;
+    record.lastRecentFetchAt = Number.isFinite(value.lastRecentFetchAt) ? value.lastRecentFetchAt : 0;
+    record.syncLockUntil = Number.isFinite(value.syncLockUntil) ? value.syncLockUntil : 0;
+    return record;
+  }
+
+  function mergePercents(current, incoming) {
+    const percents = { ...current };
+    for (const [id, value] of Object.entries(incoming)) {
+      const percent = isVideoId(id) ? storedPercent(value) : null;
+      if (percent === null) {
+        continue;
+      }
+      percents[id] = Math.max(percents[id] ?? 0, percent);
+    }
+    return percents;
+  }
+
+  function historyPercents(videoIds) {
+    return Object.fromEntries(videoIds.map((id) => [id, 100]));
+  }
+
+  function applyRecent(record, parsed, now) {
+    if (!parsed.recognized) {
+      return record;
+    }
+    const next = {
+      ...record,
+      percents: mergePercents(record.percents, historyPercents(parsed.videoIds)),
+      lastRecentFetchAt: now,
+    };
+    if (!record.continuationToken) {
+      next.continuationToken = parsed.continuationToken;
+      next.backfillComplete = parsed.continuationToken ? record.backfillComplete : true;
+    }
+    return next;
+  }
+
+  function applyBackfill(record, parsed) {
+    if (!parsed.recognized) {
+      return record;
+    }
+    const next = {
+      ...record,
+      percents: mergePercents(record.percents, historyPercents(parsed.videoIds)),
+    };
+    if (parsed.continuationToken) {
+      next.continuationToken = parsed.continuationToken;
+      return next;
+    }
+    next.continuationToken = null;
+    next.backfillComplete = true;
+    return next;
+  }
+
+  async function loadRecord() {
+    const stored = await chrome.storage.local.get(STORAGE_KEY);
+    return normalizeRecord(stored[STORAGE_KEY]);
+  }
+
+  async function saveRecord(record) {
+    await chrome.storage.local.set({ [STORAGE_KEY]: record });
+  }
+
+  async function notePlayback(videoId, percent) {
+    const stored = isVideoId(videoId) ? storedPercent(percent) : null;
+    if (stored === null) {
+      return;
+    }
+    const record = await loadRecord();
+    const percents = mergePercents(record.percents, { [videoId]: stored });
+    if (percents[videoId] === record.percents[videoId]) {
+      return;
+    }
+    await saveRecord({ ...record, percents });
+  }
+
+  async function syncHistory({ apiKey, clientVersion, reason, fetchImpl = global.fetch, now = Date.now() }) {
+    const initial = await loadRecord();
+    if (initial.syncLockUntil > now) {
+      return initial;
+    }
+
+    let record = { ...initial, percents: { ...initial.percents }, syncLockUntil: now + SYNC_LOCK_MS };
+    let lockUntil = record.syncLockUntil;
+    await saveRecord(record);
+
+    const fetchPage = async (extra) => {
+      lockUntil = Date.now() + SYNC_LOCK_MS;
+      record = { ...record, syncLockUntil: lockUntil };
+      await saveRecord(record);
+      const response = await fetchImpl("/youtubei/v1/browse?key=" + encodeURIComponent(apiKey), {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          context: { client: { clientName: "WEB", clientVersion } },
+          ...extra,
+        }),
+      });
+      if (!response.ok) {
+        throw new Error("Watch History request failed.");
+      }
+      return response.json();
+    };
+
+    try {
+      const recentDue = record.lastRecentFetchAt === 0 ||
+        now - record.lastRecentFetchAt >= RECENT_FETCH_INTERVAL_MS;
+      const leaveDue = reason === "leave" && now - record.lastRecentFetchAt >= LEAVE_FETCH_INTERVAL_MS;
+      if (recentDue || leaveDue) {
+        const parsed = parseHistoryBrowse(await fetchPage({ browseId: "FEhistory" }));
+        record = { ...applyRecent(record, parsed, now), syncLockUntil: lockUntil };
+        await saveRecord(record);
+      }
+
+      let pages = 0;
+      while (!record.backfillComplete && record.continuationToken && pages < HISTORY_PAGE_BUDGET) {
+        const parsed = parseHistoryBrowse(await fetchPage({ continuation: record.continuationToken }));
+        record = { ...applyBackfill(record, parsed), syncLockUntil: lockUntil };
+        await saveRecord(record);
+        pages += 1;
+      }
+    } catch (error) {
+      console.warn("Stop YouTube Reruns could not read Watch History.", error);
+    } finally {
+      const latest = await loadRecord();
+      if (latest.syncLockUntil === lockUntil) {
+        latest.syncLockUntil = 0;
+        await saveRecord(latest);
+      }
+    }
+
+    return loadRecord();
+  }
+
   global.YAWTWatchedShorts = {
+    STORAGE_KEY,
+    HISTORY_PAGE_BUDGET,
+    RECENT_FETCH_INTERVAL_MS,
+    LEAVE_FETCH_INTERVAL_MS,
+    SYNC_LOCK_MS,
     PLAYBACK_WRITE_INTERVAL_MS,
     parseHistoryBrowse,
     nextPlaybackPercent,
     shouldWritePlayback,
+    emptyRecord,
+    loadRecord,
+    notePlayback,
+    syncHistory,
   };
 })(globalThis);
