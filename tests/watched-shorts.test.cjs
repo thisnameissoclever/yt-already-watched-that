@@ -185,6 +185,16 @@ function okPage(json) {
   return { ok: true, status: 200, async json() { return json; } };
 }
 
+async function withSilentWarn(run) {
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    return await run();
+  } finally {
+    console.warn = warn;
+  }
+}
+
 test("syncHistory merges history at 100, keeps the backfill token, and stops after 20 pages", async () => {
   const chrome = createChrome();
   const api = loadWatchedShortsWithChrome(chrome);
@@ -235,13 +245,13 @@ test("a recent refresh does not move an existing backfill cursor", async () => {
     { ok: false, status: 500, async json() { return { error: true }; } },
   ]);
 
-  const next = await api.syncHistory({
+  const next = await withSilentWarn(() => api.syncHistory({
     apiKey: "fixture",
     clientVersion: "fixture",
     reason: "interval",
     fetchImpl,
     now: 2_000,
-  });
+  }));
 
   assert.equal(next.percents.ReelShort11, 100);
   assert.equal(next.percents.UrlShort111, 100);
@@ -265,13 +275,13 @@ test("an unrecognized history page leaves the saved record alone", async () => {
     okPage({ responseContext: {} }),
   ]);
 
-  const next = await api.syncHistory({
+  const next = await withSilentWarn(() => api.syncHistory({
     apiKey: "fixture",
     clientVersion: "fixture",
     reason: "startup",
     fetchImpl,
     now: 1_000,
-  });
+  }));
 
   assert.equal(requests.length >= 1, true);
   assert.equal(next.percents.ReelShort11, 100);
@@ -341,4 +351,69 @@ test("leaving the player refreshes recent history after 30 seconds without reset
   assert.equal(next.continuationToken, "saved-token");
   assert.equal(next.backfillComplete, true);
   assert.equal(next.percents.ReelShort11, 100);
+});
+
+test("an unrecognized backfill page is requested once and keeps the saved token", async () => {
+  const chrome = createChrome({
+    watchedShorts: {
+      percents: { ReelShort11: 100 },
+      continuationToken: "saved-token",
+      backfillComplete: false,
+      lastRecentFetchAt: 50_000,
+      syncLockUntil: 0,
+    },
+  });
+  const api = loadWatchedShortsWithChrome(chrome);
+  const pages = [];
+  for (let index = 0; index < 20; index += 1) {
+    pages.push(okPage({ responseContext: {} }));
+  }
+  const { fetchImpl, requests } = createFetch(pages);
+
+  const next = await api.syncHistory({
+    apiKey: "fixture",
+    clientVersion: "fixture",
+    reason: "interval",
+    fetchImpl,
+    now: 50_000,
+  });
+
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].continuation, "saved-token");
+  assert.equal(next.continuationToken, "saved-token");
+  assert.equal(next.backfillComplete, false);
+  assert.equal(next.percents.ReelShort11, 100);
+  assert.equal(next.lastRecentFetchAt, 50_000);
+  assert.equal(next.syncLockUntil, 0);
+});
+
+test("notePlayback during an in-flight sync keeps the higher percent", async () => {
+  const chrome = createChrome({
+    watchedShorts: {
+      percents: { ReelShort11: 40 },
+      continuationToken: null,
+      backfillComplete: true,
+      lastRecentFetchAt: 0,
+      syncLockUntil: 0,
+    },
+  });
+  const api = loadWatchedShortsWithChrome(chrome);
+  const fetchImpl = async () => {
+    await api.notePlayback("ReelShort11", 90);
+    await api.notePlayback("BadgeShort1", 25);
+    return okPage(historyPage(["UrlShort111"], null));
+  };
+
+  const next = await api.syncHistory({
+    apiKey: "fixture",
+    clientVersion: "fixture",
+    reason: "startup",
+    fetchImpl,
+    now: 8_000,
+  });
+
+  assert.equal(next.percents.ReelShort11, 90);
+  assert.equal(next.percents.BadgeShort1, 25);
+  assert.equal(next.percents.UrlShort111, 100);
+  assert.equal(next.syncLockUntil, 0);
 });

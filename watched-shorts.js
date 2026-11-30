@@ -315,8 +315,24 @@
     return normalizeRecord(stored[STORAGE_KEY]);
   }
 
-  async function saveRecord(record) {
-    await chrome.storage.local.set({ [STORAGE_KEY]: record });
+  const SYNC_RECORD_FIELDS = [
+    "continuationToken",
+    "backfillComplete",
+    "lastRecentFetchAt",
+    "syncLockUntil",
+  ];
+
+  async function saveRecord(record, fields) {
+    const current = await loadRecord();
+    const next = {
+      ...current,
+      percents: mergePercents(current.percents, record.percents ?? {}),
+    };
+    for (const field of fields) {
+      next[field] = record[field];
+    }
+    await chrome.storage.local.set({ [STORAGE_KEY]: next });
+    return next;
   }
 
   async function notePlayback(videoId, percent) {
@@ -324,28 +340,41 @@
     if (stored === null) {
       return;
     }
-    const record = await loadRecord();
-    const percents = mergePercents(record.percents, { [videoId]: stored });
-    if (percents[videoId] === record.percents[videoId]) {
-      return;
+    try {
+      const current = await loadRecord();
+      if ((current.percents[videoId] ?? 0) >= stored) {
+        return;
+      }
+      await saveRecord({ percents: { [videoId]: stored } }, []);
+    } catch (error) {
+      console.warn("Stop YouTube Reruns could not store Shorts playback.", error);
     }
-    await saveRecord({ ...record, percents });
+  }
+
+  function warnHistoryFailure(error) {
+    console.warn("Stop YouTube Reruns could not read Watch History.", error);
   }
 
   async function syncHistory({ apiKey, clientVersion, reason, fetchImpl = global.fetch, now = Date.now() }) {
-    const initial = await loadRecord();
+    let initial;
+    try {
+      initial = await loadRecord();
+    } catch (error) {
+      warnHistoryFailure(error);
+      return emptyRecord();
+    }
     if (initial.syncLockUntil > now) {
       return initial;
     }
 
     let record = { ...initial, percents: { ...initial.percents }, syncLockUntil: now + SYNC_LOCK_MS };
     let lockUntil = record.syncLockUntil;
-    await saveRecord(record);
+    let locked = false;
 
     const fetchPage = async (extra) => {
-      lockUntil = Date.now() + SYNC_LOCK_MS;
-      record = { ...record, syncLockUntil: lockUntil };
-      await saveRecord(record);
+      const nextLock = Date.now() + SYNC_LOCK_MS;
+      record = await saveRecord({ ...record, syncLockUntil: nextLock }, SYNC_RECORD_FIELDS);
+      lockUntil = record.syncLockUntil;
       const response = await fetchImpl("/youtubei/v1/browse?key=" + encodeURIComponent(apiKey), {
         method: "POST",
         credentials: "same-origin",
@@ -362,33 +391,49 @@
     };
 
     try {
+      record = await saveRecord(record, SYNC_RECORD_FIELDS);
+      locked = true;
+
       const recentDue = record.lastRecentFetchAt === 0 ||
         now - record.lastRecentFetchAt >= RECENT_FETCH_INTERVAL_MS;
       const leaveDue = reason === "leave" && now - record.lastRecentFetchAt >= LEAVE_FETCH_INTERVAL_MS;
       if (recentDue || leaveDue) {
         const parsed = parseHistoryBrowse(await fetchPage({ browseId: "FEhistory" }));
         record = { ...applyRecent(record, parsed, now), syncLockUntil: lockUntil };
-        await saveRecord(record);
+        record = await saveRecord(record, SYNC_RECORD_FIELDS);
       }
 
       let pages = 0;
       while (!record.backfillComplete && record.continuationToken && pages < HISTORY_PAGE_BUDGET) {
         const parsed = parseHistoryBrowse(await fetchPage({ continuation: record.continuationToken }));
+        if (!parsed.recognized) {
+          break;
+        }
         record = { ...applyBackfill(record, parsed), syncLockUntil: lockUntil };
-        await saveRecord(record);
+        record = await saveRecord(record, SYNC_RECORD_FIELDS);
         pages += 1;
       }
     } catch (error) {
-      console.warn("Stop YouTube Reruns could not read Watch History.", error);
+      warnHistoryFailure(error);
     } finally {
-      const latest = await loadRecord();
-      if (latest.syncLockUntil === lockUntil) {
-        latest.syncLockUntil = 0;
-        await saveRecord(latest);
+      if (locked) {
+        try {
+          const latest = await loadRecord();
+          if (latest.syncLockUntil === lockUntil) {
+            await saveRecord({ ...latest, syncLockUntil: 0 }, SYNC_RECORD_FIELDS);
+          }
+        } catch (error) {
+          warnHistoryFailure(error);
+        }
       }
     }
 
-    return loadRecord();
+    try {
+      return await loadRecord();
+    } catch (error) {
+      warnHistoryFailure(error);
+      return emptyRecord();
+    }
   }
 
   global.YAWTWatchedShorts = {
