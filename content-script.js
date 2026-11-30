@@ -69,6 +69,9 @@
 
   let activeSettings = { ...DEFAULT_SETTINGS };
   let watchedShortPercents = {};
+  let playbackSample = null;
+  let playbackVideoId = null;
+  let lastPlaybackWriteAt = 0;
   let scanTimerId = null;
   let lastSeenUrl = global.location.href;
   let currentPageScope = getPageScope();
@@ -961,12 +964,97 @@
     return typeof percent === "number" && percent >= settings.thresholdPercent;
   }
 
+  function shortsPlayerVideoId(url = global.location.href) {
+    try {
+      const pathname = new URL(url, global.location.origin).pathname;
+      const match = pathname.match(/^\/shorts\/([A-Za-z0-9_-]{11})\/?$/);
+      return match?.[1] ?? null;
+    } catch (_error) {
+      return null;
+    }
+  }
+
+  function findShortsVideo() {
+    const scoped = Array.from(document.querySelectorAll(
+      "ytd-shorts video, #shorts-player video, ytd-reel-video-renderer video",
+    ));
+    const positive = scoped.find((video) => video.videoWidth > 0);
+    if (positive) {
+      return positive;
+    }
+    if (scoped.length) {
+      return scoped[0];
+    }
+    return Array.from(document.querySelectorAll("video")).find((video) => video.videoWidth > 0) ?? null;
+  }
+
+  function flushPlayback() {
+    if (!activeSettings.enabledGlobally || !playbackVideoId || !playbackSample || playbackSample.percent < 1) {
+      return;
+    }
+    const videoId = playbackVideoId;
+    const percent = playbackSample.percent;
+    watchedShortPercents[videoId] = Math.max(watchedShortPercents[videoId] ?? 0, percent);
+    global.YAWTWatchedShorts.notePlayback(videoId, percent).catch((error) => {
+      console.warn("Stop YouTube Reruns could not store Shorts playback.", error);
+    });
+  }
+
+  function onShortsTimeUpdate(video) {
+    if (!activeSettings.enabledGlobally) {
+      return;
+    }
+    const videoId = shortsPlayerVideoId();
+    if (!videoId || video !== findShortsVideo()) {
+      return;
+    }
+    if (playbackVideoId !== videoId) {
+      playbackVideoId = videoId;
+      playbackSample = null;
+    }
+    const next = global.YAWTWatchedShorts.nextPlaybackPercent(
+      playbackSample,
+      video.currentTime,
+      video.duration,
+    );
+    if (!next) {
+      return;
+    }
+    const previousPercent = playbackSample?.percent ?? 0;
+    playbackSample = next;
+    if (!global.YAWTWatchedShorts.shouldWritePlayback({
+      previousPercent,
+      nextPercent: next.percent,
+      thresholdPercent: activeSettings.thresholdPercent,
+      elapsedMs: Date.now() - lastPlaybackWriteAt,
+    })) {
+      return;
+    }
+    lastPlaybackWriteAt = Date.now();
+    watchedShortPercents[videoId] = Math.max(watchedShortPercents[videoId] ?? 0, next.percent);
+    global.YAWTWatchedShorts.notePlayback(videoId, next.percent).catch((error) => {
+      console.warn("Stop YouTube Reruns could not store Shorts playback.", error);
+    });
+    scheduleScan();
+  }
+
   function scanPage() {
     scanTimerId = null;
     const pageScope = getPageScope();
     currentPageScope = pageScope;
 
     if (global.location.href !== lastSeenUrl) {
+      const previousUrl = lastSeenUrl;
+      const leavingPlayer = Boolean(shortsPlayerVideoId(previousUrl));
+      const enteringPlayer = Boolean(shortsPlayerVideoId(global.location.href));
+      if (leavingPlayer) {
+        flushPlayback();
+        playbackSample = null;
+        playbackVideoId = null;
+        if (!enteringPlayer) {
+          startWatchedShortsSync("leave");
+        }
+      }
       lastSeenUrl = global.location.href;
       pageRevealActive = false;
       currentHiddenCount = 0;
@@ -1130,6 +1218,16 @@
       }
       watchedShortPercents = changes[global.YAWTWatchedShorts.STORAGE_KEY].newValue?.percents ?? {};
       scheduleScan();
+    });
+    document.addEventListener("timeupdate", (event) => {
+      if (event.target instanceof HTMLVideoElement) {
+        onShortsTimeUpdate(event.target);
+      }
+    }, true);
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "hidden") {
+        flushPlayback();
+      }
     });
     scanPage();
     scheduleScan();

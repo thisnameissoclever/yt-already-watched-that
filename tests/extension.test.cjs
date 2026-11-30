@@ -676,3 +676,81 @@ test("history sync stores browse Shorts and a failed page keeps them", async () 
     await options.evaluate(() => chrome.storage.local.remove("watchedShorts"));
   }
 });
+
+async function sampleShort(currentTime, duration) {
+  await youtube.evaluate(async ({ currentTime, duration }) => {
+    const video = document.querySelector("video");
+    // The content script reads the media element's native duration and currentTime.
+    // A page-world defineProperty does not cross into that isolated world.
+    if (video.duration !== duration) {
+      const mediaSource = new MediaSource();
+      const sourceOpen = new Promise((resolve) => {
+        mediaSource.addEventListener("sourceopen", resolve, { once: true });
+      });
+      video.src = URL.createObjectURL(mediaSource);
+      await sourceOpen;
+      mediaSource.duration = duration;
+    }
+    video.currentTime = currentTime;
+    video.dispatchEvent(new Event("timeupdate"));
+  }, { currentTime, duration });
+}
+
+async function waitForStoredPercent(id, percent) {
+  const deadline = Date.now() + 2500;
+  while (Date.now() < deadline) {
+    const stored = await options.evaluate(async () => {
+      const result = await chrome.storage.local.get("watchedShorts");
+      return result.watchedShorts?.percents ?? {};
+    });
+    if (stored[id] === percent) {
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.fail(id + " was not stored at " + percent);
+}
+
+test("playing a Short stores the furthest point and a completed lap", async () => {
+  await options.evaluate(() => chrome.storage.local.remove("watchedShorts"));
+  await setSettings({ thresholdPercent: 70, enabledOnHome: false, showShortsPublishDates: false });
+  try {
+    await openYouTube("/shorts/ccccccccccc",
+      '<ytd-shorts><video id="player"></video><a id="ccccccccccc" href="/shorts/ccccccccccc">current</a></ytd-shorts>');
+    await sampleShort(8, 10);
+    await waitForStoredPercent("ccccccccccc", 80);
+    await setSettings({ enabledOnHome: true });
+    await openYouTube("/", short("ccccccccccc"));
+    await expectHidden("ccccccccccc", true);
+
+    await setSettings({ thresholdPercent: 100 });
+    await openYouTube("/shorts/ccccccccccc",
+      '<ytd-shorts><video id="player"></video></ytd-shorts>');
+    await sampleShort(9.2, 10);
+    await sampleShort(0.2, 10);
+    await waitForStoredPercent("ccccccccccc", 100);
+
+    browseRequests = [];
+    await openYouTube("/shorts/ddddddddddd", '<ytd-shorts><video id="player"></video></ytd-shorts>');
+    const requestsAfterOpen = browseRequests.length;
+    await youtube.evaluate(() => {
+      history.pushState(null, "", "/shorts/eeeeeeeeeee");
+      dispatchEvent(new Event("yt-navigate-finish"));
+    });
+    await youtube.evaluate(() => new Promise((resolve) => setTimeout(resolve, 300)));
+    assert.equal(browseRequests.length, requestsAfterOpen);
+
+    await setSettings({ enabledGlobally: false });
+    await openYouTube("/shorts/fffffffffff", '<ytd-shorts><video id="player"></video></ytd-shorts>');
+    await sampleShort(8, 10);
+    await youtube.evaluate(() => new Promise((resolve) => setTimeout(resolve, 300)));
+    const paused = await options.evaluate(async () => {
+      const stored = await chrome.storage.local.get("watchedShorts");
+      return stored.watchedShorts?.percents?.fffffffffff;
+    });
+    assert.equal(paused, undefined);
+  } finally {
+    await setSettings({ enabledGlobally: true, thresholdPercent: 70, enabledOnHome: true, showShortsPublishDates: true });
+    await options.evaluate(() => chrome.storage.local.remove("watchedShorts"));
+  }
+});

@@ -66,6 +66,18 @@ If the watched segment width meets or exceeds your configured threshold, the ext
 
 The extension reads Shorts metadata from YouTube's player response and Short pages. It caches the results in memory while the browser tab is open. A Short can show a publish age like `2 days ago` and a duration badge like `0:42`. If YouTube supplies a creator name without a channel address, the name appears as plain text. The dedicated Shorts tab identifies the creator in the page heading.
 
+Shorts are not selected from those bars. The Watched Shorts section describes the history and playback records used for them.
+
+## Watched Shorts
+
+Shorts cards do not get a watched-progress bar. A Short hides when its stored percent is at least the threshold.
+
+Watch History stores that percent as 100. A history hit hides at every threshold, including 100%. This requires a signed-in account with Watch History turned on. The extension reads that history in the browser and stores Shorts ids locally. It does not send them anywhere else. Removing a Short from YouTube history does not remove the stored id.
+
+Playback in this browser stores the furthest point reached. A completed lap counts as 100% after the player loops back to the start. The threshold slider applies to that percent.
+
+These records hide Shorts on Home, Subscriptions including `/feed/subscriptions/shorts`, channel Home, Videos, and the channel Shorts tab, video suggestions, playlists, and search when search filtering is on. The History page and the Shorts player stay visible. The player page is where playback is recorded.
+
 ## Browser tests
 
 With Playwright and its Chromium browser available locally, run `node --test --test-concurrency=1 tests/extension.test.cjs`. Set `YAWT_EXTENSION_DIR` to test an extracted release package. Set `YAWT_CHROMIUM_PATH` if using a Chromium executable outside Playwright's default installation.
