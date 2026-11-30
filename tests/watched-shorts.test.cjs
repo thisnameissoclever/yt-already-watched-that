@@ -85,3 +85,39 @@ test("parseHistoryBrowse rejects a payload with no item list and no token", () =
   const parsed = loadWatchedShorts().parseHistoryBrowse({ responseContext: {} });
   assert.deepEqual(parsed, { recognized: false, videoIds: [], continuationToken: null });
 });
+
+test("nextPlaybackPercent stores the furthest point and a completed lap", () => {
+  const api = loadWatchedShorts();
+  assert.equal(api.nextPlaybackPercent(null, 0, 10), null);
+  assert.equal(api.nextPlaybackPercent(null, 1, 0), null);
+  assert.deepEqual(api.nextPlaybackPercent(null, 0.01, 10), { currentTime: 0.01, percent: 1 });
+
+  const started = api.nextPlaybackPercent(null, 8, 10);
+  assert.deepEqual(started, { currentTime: 8, percent: 80 });
+  assert.deepEqual(api.nextPlaybackPercent(started, 7, 10), { currentTime: 7, percent: 80 });
+
+  const nearEnd = api.nextPlaybackPercent(started, 9.8, 10);
+  assert.equal(nearEnd.percent, 100);
+  const looped = api.nextPlaybackPercent({ currentTime: 9.2, percent: 92 }, 0.2, 10);
+  assert.equal(looped.percent, 100);
+});
+
+test("shouldWritePlayback writes a crossing, a finished lap, and a 2 second sample", () => {
+  const api = loadWatchedShorts();
+  assert.equal(api.PLAYBACK_WRITE_INTERVAL_MS, 2000);
+  assert.equal(api.shouldWritePlayback({
+    previousPercent: 80, nextPercent: 80, thresholdPercent: 70, elapsedMs: 5000,
+  }), false);
+  assert.equal(api.shouldWritePlayback({
+    previousPercent: 0, nextPercent: 80, thresholdPercent: 70, elapsedMs: 0,
+  }), true);
+  assert.equal(api.shouldWritePlayback({
+    previousPercent: 90, nextPercent: 100, thresholdPercent: 70, elapsedMs: 0,
+  }), true);
+  assert.equal(api.shouldWritePlayback({
+    previousPercent: 10, nextPercent: 20, thresholdPercent: 70, elapsedMs: 1999,
+  }), false);
+  assert.equal(api.shouldWritePlayback({
+    previousPercent: 10, nextPercent: 20, thresholdPercent: 70, elapsedMs: 2000,
+  }), true);
+});

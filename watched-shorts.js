@@ -1,6 +1,7 @@
 (function initWatchedShorts(global) {
   const VIDEO_ID_PATTERN = /^[A-Za-z0-9_-]{11}$/;
   const SHORTS_URL_PATTERN = /\/shorts\/([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])/;
+  const PLAYBACK_WRITE_INTERVAL_MS = 2000;
 
   function isVideoId(value) {
     return typeof value === "string" && VIDEO_ID_PATTERN.test(value);
@@ -174,7 +175,49 @@
     return { recognized, videoIds, continuationToken };
   }
 
+  function nextPlaybackPercent(previousSample, currentTime, duration) {
+    if (!Number.isFinite(duration) || duration <= 0) {
+      return null;
+    }
+    if (!Number.isFinite(currentTime) || currentTime < 0) {
+      return null;
+    }
+    if (!previousSample && currentTime === 0) {
+      return null;
+    }
+
+    const previousPercent = previousSample?.percent ?? 0;
+    const previousTime = previousSample?.currentTime ?? 0;
+    let percent = previousPercent;
+    const looped = Boolean(previousSample) &&
+      previousTime / duration >= 0.9 &&
+      currentTime < previousTime - 1;
+    if (currentTime >= duration - 0.25 || looped) {
+      percent = 100;
+    } else if (currentTime > 0) {
+      percent = Math.max(percent, Math.floor((currentTime / duration) * 100), 1);
+    }
+
+    return { currentTime, percent };
+  }
+
+  function shouldWritePlayback({ previousPercent, nextPercent, thresholdPercent, elapsedMs }) {
+    if (nextPercent < 1 || nextPercent === previousPercent) {
+      return false;
+    }
+    if (nextPercent >= 100) {
+      return true;
+    }
+    if (previousPercent < thresholdPercent && nextPercent >= thresholdPercent) {
+      return true;
+    }
+    return elapsedMs >= PLAYBACK_WRITE_INTERVAL_MS;
+  }
+
   global.YAWTWatchedShorts = {
+    PLAYBACK_WRITE_INTERVAL_MS,
     parseHistoryBrowse,
+    nextPlaybackPercent,
+    shouldWritePlayback,
   };
 })(globalThis);
