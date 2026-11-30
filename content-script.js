@@ -1003,8 +1003,7 @@
         return;
       }
 
-      const hideRoot = shouldHideShort(root, activeSettings) ||
-        root.getAttribute(HIDDEN_ATTRIBUTE) === "true";
+      const hideRoot = shouldHideShort(root, activeSettings) || hiddenRoots.has(root);
       applyVisibility(root, hideRoot);
       if (hideRoot) {
         hiddenRoots.add(root);

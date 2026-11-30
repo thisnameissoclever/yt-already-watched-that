@@ -549,3 +549,18 @@ test("a card hides when either the progress bar or the stored Short matches", as
     await options.evaluate(() => chrome.storage.local.remove("watchedShorts"));
   }
 });
+
+test("a stored Short reappears when the threshold rises above its percent", async () => {
+  await storeShorts({ fffffffffff: 50 });
+  await setSettings({ thresholdPercent: 50, showShortsPublishDates: false });
+  try {
+    await openYouTube("/", '<yt-shorts-lockup-view-model id="fffffffffff" style="width:160px;height:240px">' +
+      '<a href="/shorts/fffffffffff">Short</a></yt-shorts-lockup-view-model>');
+    await expectHidden("fffffffffff", true);
+    await setSettings({ thresholdPercent: 100 });
+    await expectHidden("fffffffffff", false);
+  } finally {
+    await setSettings({ thresholdPercent: 70, showShortsPublishDates: true });
+    await options.evaluate(() => chrome.storage.local.remove("watchedShorts"));
+  }
+});
