@@ -76,6 +76,7 @@
   let pageRevealActive = false;
   let activeShortsMetadataFetchCount = 0;
   let cachedInnertubeClientConfig = null;
+  let historySyncStarted = false;
   const shortsMetadataCache = new Map();
   const shortsSubheadDecorations = new WeakMap();
   const pendingShortsMetadataVideoIds = new Set();
@@ -974,9 +975,11 @@
     }
 
     if (!activeSettings.enabledGlobally || !SUPPORTED_PAGE_SCOPES.has(pageScope) || pageRevealActive) {
+      ensureStyles();
       currentHiddenCount = 0;
       clearAllManagedState();
       syncShortsMetadata(activeSettings, pageScope);
+      ensureWatchedShortsSync();
       return;
     }
 
@@ -1012,6 +1015,38 @@
 
     currentHiddenCount = hiddenRoots.size;
     syncShortsMetadata(activeSettings, pageScope);
+    ensureWatchedShortsSync();
+  }
+
+  function startWatchedShortsSync(reason) {
+    if (!activeSettings.enabledGlobally) {
+      return;
+    }
+    const config = getInnertubeClientConfig();
+    if (!config) {
+      return;
+    }
+    global.YAWTWatchedShorts.syncHistory({
+      apiKey: config.apiKey,
+      clientVersion: config.clientVersion,
+      reason,
+    }).catch((error) => {
+      console.warn("Stop YouTube Reruns could not read Watch History.", error);
+    });
+  }
+
+  function ensureWatchedShortsSync() {
+    if (historySyncStarted || !activeSettings.enabledGlobally) {
+      return;
+    }
+    if (!getInnertubeClientConfig()) {
+      return;
+    }
+    historySyncStarted = true;
+    startWatchedShortsSync("startup");
+    global.setInterval(() => {
+      startWatchedShortsSync("interval");
+    }, global.YAWTWatchedShorts.RECENT_FETCH_INTERVAL_MS);
   }
 
   function scheduleScan() {
@@ -1098,6 +1133,7 @@
     });
     scanPage();
     scheduleScan();
+    ensureWatchedShortsSync();
   }
 
   start().catch((error) => {

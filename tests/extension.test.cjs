@@ -22,6 +22,8 @@ let options;
 let extensionUrl;
 let fixture;
 let metadataRequests = [];
+let browseRequests = [];
+let browseQueue = [];
 const pageErrors = [];
 
 function card(tag, id, format = "lockup", percent = 90, attributes = "") {
@@ -161,6 +163,18 @@ before(async () => {
             '<script>var ytInitialPlayerResponse = ' + JSON.stringify(response) + ";</script>",
         });
       }
+    } else if (url.pathname === "/youtubei/v1/browse") {
+      browseRequests.push(request.postDataJSON());
+      const next = browseQueue.shift();
+      if (!next) {
+        await route.abort("failed");
+        return;
+      }
+      await route.fulfill({
+        status: next.status ?? 200,
+        contentType: "application/json",
+        body: JSON.stringify(next.body),
+      });
     } else {
       await route.abort();
     }
@@ -602,6 +616,63 @@ test("Shorts tabs follow their page toggles, and History and the player stay vis
       enabledOnSubscriptions: true,
       thresholdPercent: 70,
     });
+    await options.evaluate(() => chrome.storage.local.remove("watchedShorts"));
+  }
+});
+
+test("history sync stores browse Shorts and a failed page keeps them", async () => {
+  browseRequests = [];
+  browseQueue = [
+    {
+      body: {
+        contents: [
+          {
+            videoRenderer: {
+              videoId: "ReelShort11",
+              navigationEndpoint: { reelWatchEndpoint: { videoId: "ReelShort11" } },
+            },
+          },
+          {
+            videoRenderer: {
+              videoId: "RegularVid1",
+              navigationEndpoint: {
+                commandMetadata: { webCommandMetadata: { url: "/watch?v=RegularVid1" } },
+              },
+            },
+          },
+        ],
+        continuationItemRenderer: {
+          continuationEndpoint: { continuationCommand: { token: "page-2" } },
+        },
+      },
+    },
+    { status: 500, body: { error: true } },
+  ];
+  await options.evaluate(() => chrome.storage.local.remove("watchedShorts"));
+  await setSettings({ enabledGlobally: true, showShortsPublishDates: false });
+  try {
+    await openYouTube("/", '<script>window.fixture={"INNERTUBE_API_KEY":"fixture",' +
+      '"INNERTUBE_CLIENT_VERSION":"fixture"};</script>' + short("ReelShort11"));
+    await expectHidden("ReelShort11", true);
+    assert.equal(browseRequests[0].browseId, "FEhistory");
+    assert.equal(browseRequests[1].continuation, "page-2");
+    const saved = await options.evaluate(async () => {
+      const stored = await chrome.storage.local.get("watchedShorts");
+      return stored.watchedShorts;
+    });
+    assert.equal(saved.percents.ReelShort11, 100);
+    assert.equal(saved.percents.RegularVid1, undefined);
+    assert.equal(saved.continuationToken, "page-2");
+
+    browseRequests = [];
+    await setSettings({ enabledGlobally: false });
+    await openYouTube("/", '<script>window.fixture={"INNERTUBE_API_KEY":"fixture",' +
+      '"INNERTUBE_CLIENT_VERSION":"fixture"};</script>' + short("ReelShort11"));
+    await expectHidden("ReelShort11", false);
+    assert.equal(browseRequests.length, 0);
+  } finally {
+    browseQueue = [];
+    await setSettings({ enabledGlobally: true, showShortsPublishDates: true });
     await options.evaluate(() => chrome.storage.local.remove("watchedShorts"));
   }
 });
