@@ -766,7 +766,7 @@ test("swiping away stores the latest unflushed Short percent on the previous id"
     await sampleShort(6, 10);
     await youtube.evaluate(() => {
       history.pushState(null, "", "/shorts/hhhhhhhhhhh");
-      document.querySelector("video").currentTime = 6;
+      document.querySelector("video").currentTime = 0.2;
       document.querySelector("video").dispatchEvent(new Event("timeupdate"));
     });
     await waitForStoredPercent("ggggggggggg", 60);

@@ -1009,21 +1009,7 @@
       return;
     }
     if (playbackVideoId && playbackVideoId !== videoId) {
-      const oldId = playbackVideoId;
-      const finished = global.YAWTWatchedShorts.nextPlaybackPercent(
-        playbackSample,
-        video.currentTime,
-        video.duration,
-      );
-      if (finished && finished.percent >= 1) {
-        playbackSample = finished;
-        watchedShortPercents[oldId] = Math.max(watchedShortPercents[oldId] ?? 0, finished.percent);
-        global.YAWTWatchedShorts.notePlayback(oldId, finished.percent).catch((error) => {
-          console.warn("Stop YouTube Reruns could not store Shorts playback.", error);
-        });
-      } else {
-        flushPlayback();
-      }
+      flushPlayback();
       playbackSample = null;
       playbackVideoId = null;
       return;
