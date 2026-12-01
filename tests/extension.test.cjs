@@ -754,3 +754,29 @@ test("playing a Short stores the furthest point and a completed lap", async () =
     await options.evaluate(() => chrome.storage.local.remove("watchedShorts"));
   }
 });
+
+test("swiping away stores the latest unflushed Short percent on the previous id", async () => {
+  await options.evaluate(() => chrome.storage.local.remove("watchedShorts"));
+  await setSettings({ thresholdPercent: 100, showShortsPublishDates: false });
+  try {
+    await openYouTube("/shorts/ggggggggggg",
+      '<ytd-shorts><video id="player"></video></ytd-shorts>');
+    await sampleShort(5, 10);
+    await waitForStoredPercent("ggggggggggg", 50);
+    await sampleShort(6, 10);
+    await youtube.evaluate(() => {
+      history.pushState(null, "", "/shorts/hhhhhhhhhhh");
+      document.querySelector("video").currentTime = 6;
+      document.querySelector("video").dispatchEvent(new Event("timeupdate"));
+    });
+    await waitForStoredPercent("ggggggggggg", 60);
+    const nextPercent = await options.evaluate(async () => {
+      const stored = await chrome.storage.local.get("watchedShorts");
+      return stored.watchedShorts?.percents?.hhhhhhhhhhh;
+    });
+    assert.equal(nextPercent, undefined);
+  } finally {
+    await setSettings({ thresholdPercent: 70, showShortsPublishDates: true });
+    await options.evaluate(() => chrome.storage.local.remove("watchedShorts"));
+  }
+});

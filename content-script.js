@@ -1008,6 +1008,26 @@
     if (!videoId || video !== findShortsVideo()) {
       return;
     }
+    if (playbackVideoId && playbackVideoId !== videoId) {
+      const oldId = playbackVideoId;
+      const finished = global.YAWTWatchedShorts.nextPlaybackPercent(
+        playbackSample,
+        video.currentTime,
+        video.duration,
+      );
+      if (finished && finished.percent >= 1) {
+        playbackSample = finished;
+        watchedShortPercents[oldId] = Math.max(watchedShortPercents[oldId] ?? 0, finished.percent);
+        global.YAWTWatchedShorts.notePlayback(oldId, finished.percent).catch((error) => {
+          console.warn("Stop YouTube Reruns could not store Shorts playback.", error);
+        });
+      } else {
+        flushPlayback();
+      }
+      playbackSample = null;
+      playbackVideoId = null;
+      return;
+    }
     if (playbackVideoId !== videoId) {
       playbackVideoId = videoId;
       playbackSample = null;
@@ -1118,6 +1138,7 @@
       apiKey: config.apiKey,
       clientVersion: config.clientVersion,
       reason,
+      shouldContinue: () => activeSettings.enabledGlobally,
     }).catch((error) => {
       console.warn("Stop YouTube Reruns could not read Watch History.", error);
     });
@@ -1211,7 +1232,12 @@
       activeSettings = await readSettings();
       scheduleScan();
     });
-    watchedShortPercents = (await global.YAWTWatchedShorts.loadRecord()).percents;
+    try {
+      watchedShortPercents = (await global.YAWTWatchedShorts.loadRecord()).percents;
+    } catch (error) {
+      console.warn("Stop YouTube Reruns could not read stored Shorts.", error);
+      watchedShortPercents = {};
+    }
     chrome.storage.onChanged.addListener((changes, areaName) => {
       if (areaName !== "local" || !changes[global.YAWTWatchedShorts.STORAGE_KEY]) {
         return;

@@ -53,21 +53,26 @@
     return typeof value === "string" && value.trim().toLowerCase() === "shorts";
   }
 
-  function subtreeHasShortsBadge(node, depth) {
+  function keyMarksBadgeZone(key) {
+    return /badge|overlay/i.test(key);
+  }
+
+  function subtreeHasShortsBadge(node, depth, inBadgeZone) {
     if (!node || typeof node !== "object" || depth > 40) {
       return false;
     }
     if (Array.isArray(node)) {
-      return node.some((entry) => subtreeHasShortsBadge(entry, depth + 1));
+      return node.some((entry) => subtreeHasShortsBadge(entry, depth + 1, inBadgeZone));
     }
     for (const [key, value] of Object.entries(node)) {
       if (key === "contents" || key === "items") {
         continue;
       }
-      if (/shorts(?:badge|overlay)/i.test(key) || textIsShorts(value)) {
+      const zone = inBadgeZone || keyMarksBadgeZone(key);
+      if (/shorts(?:badge|overlay)/i.test(key) || (zone && textIsShorts(value))) {
         return true;
       }
-      if (subtreeHasShortsBadge(value, depth + 1)) {
+      if (subtreeHasShortsBadge(value, depth + 1, zone)) {
         return true;
       }
     }
@@ -322,17 +327,27 @@
     "syncLockUntil",
   ];
 
+  let saveChain = Promise.resolve();
+
+  function enqueueSave(work) {
+    const run = saveChain.then(work, work);
+    saveChain = run.then(() => undefined, () => undefined);
+    return run;
+  }
+
   async function saveRecord(record, fields) {
-    const current = await loadRecord();
-    const next = {
-      ...current,
-      percents: mergePercents(current.percents, record.percents ?? {}),
-    };
-    for (const field of fields) {
-      next[field] = record[field];
-    }
-    await chrome.storage.local.set({ [STORAGE_KEY]: next });
-    return next;
+    return enqueueSave(async () => {
+      const current = await loadRecord();
+      const next = {
+        ...current,
+        percents: mergePercents(current.percents, record.percents ?? {}),
+      };
+      for (const field of fields) {
+        next[field] = record[field];
+      }
+      await chrome.storage.local.set({ [STORAGE_KEY]: next });
+      return next;
+    });
   }
 
   async function notePlayback(videoId, percent) {
@@ -355,7 +370,14 @@
     console.warn("Stop YouTube Reruns could not read Watch History.", error);
   }
 
-  async function syncHistory({ apiKey, clientVersion, reason, fetchImpl = global.fetch, now = Date.now() }) {
+  async function syncHistory({
+    apiKey,
+    clientVersion,
+    reason,
+    fetchImpl = global.fetch,
+    now = Date.now(),
+    shouldContinue,
+  }) {
     let initial;
     try {
       initial = await loadRecord();
@@ -371,7 +393,12 @@
     let lockUntil = record.syncLockUntil;
     let locked = false;
 
+    const stopped = () => typeof shouldContinue === "function" && !shouldContinue();
+
     const fetchPage = async (extra) => {
+      if (stopped()) {
+        return null;
+      }
       const nextLock = Date.now() + SYNC_LOCK_MS;
       record = await saveRecord({ ...record, syncLockUntil: nextLock }, SYNC_RECORD_FIELDS);
       lockUntil = record.syncLockUntil;
@@ -397,15 +424,22 @@
       const recentDue = record.lastRecentFetchAt === 0 ||
         now - record.lastRecentFetchAt >= RECENT_FETCH_INTERVAL_MS;
       const leaveDue = reason === "leave" && now - record.lastRecentFetchAt >= LEAVE_FETCH_INTERVAL_MS;
-      if (recentDue || leaveDue) {
-        const parsed = parseHistoryBrowse(await fetchPage({ browseId: "FEhistory" }));
-        record = { ...applyRecent(record, parsed, now), syncLockUntil: lockUntil };
-        record = await saveRecord(record, SYNC_RECORD_FIELDS);
+      if ((recentDue || leaveDue) && !stopped()) {
+        const payload = await fetchPage({ browseId: "FEhistory" });
+        if (payload) {
+          const parsed = parseHistoryBrowse(payload);
+          record = { ...applyRecent(record, parsed, now), syncLockUntil: lockUntil };
+          record = await saveRecord(record, SYNC_RECORD_FIELDS);
+        }
       }
 
       let pages = 0;
-      while (!record.backfillComplete && record.continuationToken && pages < HISTORY_PAGE_BUDGET) {
-        const parsed = parseHistoryBrowse(await fetchPage({ continuation: record.continuationToken }));
+      while (!record.backfillComplete && record.continuationToken && pages < HISTORY_PAGE_BUDGET && !stopped()) {
+        const payload = await fetchPage({ continuation: record.continuationToken });
+        if (!payload) {
+          break;
+        }
+        const parsed = parseHistoryBrowse(payload);
         if (!parsed.recognized) {
           break;
         }

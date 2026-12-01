@@ -81,6 +81,29 @@ test("parseHistoryBrowse reads a continuationItemViewModel token", () => {
   assert.equal(parsed.continuationToken, "view-model-token");
 });
 
+test("a watch row titled Shorts is not stored without a Shorts badge", () => {
+  const parsed = loadWatchedShorts().parseHistoryBrowse({
+    contents: [
+      {
+        videoRenderer: {
+          videoId: "TitleShort1",
+          title: { simpleText: "Shorts" },
+          navigationEndpoint: {
+            commandMetadata: { webCommandMetadata: { url: "/watch?v=TitleShort1" } },
+          },
+        },
+      },
+      {
+        videoRenderer: {
+          videoId: "BadgeShort1",
+          badges: [{ metadataBadgeRenderer: { label: "Shorts" } }],
+        },
+      },
+    ],
+  });
+  assert.deepEqual(parsed.videoIds, ["BadgeShort1"]);
+});
+
 test("parseHistoryBrowse rejects a payload with no item list and no token", () => {
   const parsed = loadWatchedShorts().parseHistoryBrowse({ responseContext: {} });
   assert.deepEqual(parsed, { recognized: false, videoIds: [], continuationToken: null });
@@ -416,6 +439,70 @@ test("notePlayback during an in-flight sync keeps the higher percent", async () 
   assert.equal(next.percents.BadgeShort1, 25);
   assert.equal(next.percents.UrlShort111, 100);
   assert.equal(next.syncLockUntil, 0);
+});
+
+test("turning history sync off stops the next page", async () => {
+  const chrome = createChrome();
+  const api = loadWatchedShortsWithChrome(chrome);
+  let fetches = 0;
+  const fetchImpl = async () => {
+    fetches += 1;
+    return okPage(historyPage(["ReelShort11"], "backfill-1"));
+  };
+  const next = await api.syncHistory({
+    apiKey: "fixture",
+    clientVersion: "fixture",
+    reason: "startup",
+    fetchImpl,
+    now: 1_000,
+    shouldContinue: () => fetches === 0,
+  });
+  assert.equal(fetches, 1);
+  assert.equal(next.percents.ReelShort11, 100);
+  assert.equal(next.continuationToken, "backfill-1");
+  assert.equal(next.backfillComplete, false);
+});
+
+test("queued playback saves keep both percents", async () => {
+  const data = {
+    watchedShorts: {
+      percents: {},
+      continuationToken: "saved-token",
+      backfillComplete: false,
+      lastRecentFetchAt: 5,
+      syncLockUntil: 0,
+    },
+  };
+  let releaseFirstGet;
+  let gets = 0;
+  const chrome = {
+    storage: {
+      local: {
+        async get(key) {
+          gets += 1;
+          if (gets === 1) {
+            await new Promise((resolve) => {
+              releaseFirstGet = resolve;
+            });
+          }
+          return { [key]: structuredClone(data[key]) };
+        },
+        async set(values) {
+          Object.assign(data, structuredClone(values));
+        },
+      },
+    },
+  };
+  const api = loadWatchedShortsWithChrome(chrome);
+  const first = api.notePlayback("ReelShort11", 40);
+  await new Promise((resolve) => setImmediate(resolve));
+  const second = api.notePlayback("UrlShort111", 60);
+  releaseFirstGet();
+  await first;
+  await second;
+  assert.equal(data.watchedShorts.percents.ReelShort11, 40);
+  assert.equal(data.watchedShorts.percents.UrlShort111, 60);
+  assert.equal(data.watchedShorts.continuationToken, "saved-token");
 });
 
 function loadSettings() {
