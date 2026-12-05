@@ -501,7 +501,8 @@
         try {
           payload = await fetchPage({ continuation: record.continuationToken });
         } catch (error) {
-          if (error.status >= 400 && error.status <= 499) {
+          // 408 and 429 are temporary, so they keep the token like a 5xx.
+          if (error.status >= 400 && error.status <= 499 && error.status !== 408 && error.status !== 429) {
             record = await clearContinuation(record, lockUntil);
           }
           throw error;

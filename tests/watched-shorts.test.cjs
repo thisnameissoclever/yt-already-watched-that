@@ -680,9 +680,11 @@ test("a 4xx on a continuation clears the token and keeps percents and backfillCo
   }
 });
 
-test("a 5xx or a thrown fetch on a continuation keeps the token", async () => {
+test("a 5xx, 408, 429 or a thrown fetch on a continuation keeps the token", async () => {
   const failures = [
     async () => ({ ok: false, status: 503, async json() { return {}; } }),
+    async () => ({ ok: false, status: 408, async json() { return {}; } }),
+    async () => ({ ok: false, status: 429, async json() { return {}; } }),
     async () => { throw new TypeError("network down"); },
   ];
   for (const fetchImpl of failures) {
