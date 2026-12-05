@@ -72,7 +72,7 @@ Shorts are not selected from those bars. The Watched Shorts section describes th
 
 Shorts cards do not get a watched-progress bar. A Short hides when its stored percent is at least the threshold.
 
-Watch History stores that percent as 100. A history hit hides at every threshold, including 100%. This requires a signed-in account with Watch History turned on. The extension reads that history in the browser and stores Shorts ids locally. It does not send them anywhere else. Removing a Short from YouTube history does not remove the stored id.
+Watch History stores that percent as 100. A history hit hides at every threshold, including 100%. This requires a signed-in account with Watch History turned on. The request is signed with your YouTube login cookie, the same way YouTube signs its own page requests. When that cookie is missing, the extension skips the history read. The extension reads that history in the browser and stores Shorts ids locally. It does not send them anywhere else. Removing a Short from YouTube history does not remove the stored id.
 
 Playback in this browser stores the furthest point reached. A completed lap counts as 100% after the player loops back to the start. The threshold slider applies to that percent.
 

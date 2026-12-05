@@ -370,14 +370,61 @@
     console.warn("Stop YouTube Reruns could not read Watch History.", error);
   }
 
+  function readCookie(cookieText, name) {
+    for (const part of String(cookieText || "").split(";")) {
+      const separator = part.indexOf("=");
+      if (separator > 0 && part.slice(0, separator).trim() === name) {
+        return part.slice(separator + 1).trim();
+      }
+    }
+    return "";
+  }
+
+  function findSapisid(cookieText) {
+    return readCookie(cookieText, "SAPISID") || readCookie(cookieText, "__Secure-3PAPISID");
+  }
+
+  async function buildHistoryHeaders({ sapisid, origin, timestamp, cryptoImpl, sessionIndex, delegatedSessionId }) {
+    const input = new TextEncoder().encode(timestamp + " " + sapisid + " " + origin);
+    const digest = await cryptoImpl.subtle.digest("SHA-1", input);
+    const hash = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+    const headers = {
+      "content-type": "application/json",
+      authorization: "SAPISIDHASH " + timestamp + "_" + hash,
+      "x-origin": origin,
+      "x-goog-authuser": String(sessionIndex),
+    };
+    if (delegatedSessionId) {
+      headers["x-goog-pageid"] = delegatedSessionId;
+    }
+    return headers;
+  }
+
   async function syncHistory({
     apiKey,
     clientVersion,
+    sessionIndex = "0",
+    delegatedSessionId,
     reason,
     fetchImpl = global.fetch,
     now = Date.now(),
     shouldContinue,
+    cookieSource = () => global.document.cookie,
+    origin = global.location?.origin,
+    clock = Date.now,
+    cryptoImpl = global.crypto,
   }) {
+    // Without a SAPISID cookie the user is signed out and YouTube returns a page with no history.
+    const sapisid = findSapisid(cookieSource());
+    if (!sapisid) {
+      try {
+        return await loadRecord();
+      } catch (error) {
+        warnHistoryFailure(error);
+        return emptyRecord();
+      }
+    }
+
     let initial;
     try {
       initial = await loadRecord();
@@ -405,7 +452,14 @@
       const response = await fetchImpl("/youtubei/v1/browse?key=" + encodeURIComponent(apiKey), {
         method: "POST",
         credentials: "same-origin",
-        headers: { "content-type": "application/json" },
+        headers: await buildHistoryHeaders({
+          sapisid,
+          origin,
+          timestamp: Math.floor(clock() / 1000),
+          cryptoImpl,
+          sessionIndex,
+          delegatedSessionId,
+        }),
         body: JSON.stringify({
           context: { client: { clientName: "WEB", clientVersion } },
           ...extra,

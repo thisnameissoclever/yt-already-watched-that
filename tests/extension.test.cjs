@@ -650,9 +650,10 @@ test("history sync stores browse Shorts and a failed page keeps them", async () 
   ];
   await options.evaluate(() => chrome.storage.local.remove("watchedShorts"));
   await setSettings({ enabledGlobally: true, showShortsPublishDates: false });
+  await browser.addCookies([{ name: "SAPISID", value: "fixture-sapisid", url: origin }]);
   try {
     await openYouTube("/", '<script>window.fixture={"INNERTUBE_API_KEY":"fixture",' +
-      '"INNERTUBE_CLIENT_VERSION":"fixture"};</script>' + short("ReelShort11"));
+      '"INNERTUBE_CLIENT_VERSION":"fixture","SESSION_INDEX":0};</script>' + short("ReelShort11"));
     await expectHidden("ReelShort11", true);
     assert.equal(browseRequests[0].browseId, "FEhistory");
     assert.equal(browseRequests[1].continuation, "page-2");
@@ -672,6 +673,7 @@ test("history sync stores browse Shorts and a failed page keeps them", async () 
     assert.equal(browseRequests.length, 0);
   } finally {
     browseQueue = [];
+    await browser.clearCookies({ name: "SAPISID" });
     await setSettings({ enabledGlobally: true, showShortsPublishDates: true });
     await options.evaluate(() => chrome.storage.local.remove("watchedShorts"));
   }

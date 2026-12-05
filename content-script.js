@@ -641,8 +641,16 @@
     cachedInnertubeClientConfig = {
       apiKey,
       clientVersion,
+      sessionIndex: extractConfigScalar(scriptsText, "SESSION_INDEX") ?? "0",
+      delegatedSessionId: extractQuotedConfigValue(scriptsText, "DELEGATED_SESSION_ID"),
     };
     return cachedInnertubeClientConfig;
+  }
+
+  // Reads a ytcfg value that is either a bare number or a quoted string.
+  function extractConfigScalar(text, key) {
+    const match = new RegExp(String.raw`"${key}"\s*:\s*"?(\d+)"?`).exec(text);
+    return match ? match[1] : null;
   }
 
   function extractQuotedConfigValue(text, key) {
@@ -1123,6 +1131,8 @@
     global.YAWTWatchedShorts.syncHistory({
       apiKey: config.apiKey,
       clientVersion: config.clientVersion,
+      sessionIndex: config.sessionIndex,
+      delegatedSessionId: config.delegatedSessionId,
       reason,
       shouldContinue: () => activeSettings.enabledGlobally,
     }).catch((error) => {
