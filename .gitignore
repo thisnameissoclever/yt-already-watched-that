@@ -1,0 +1,4 @@
+# Local tool folders that belong to this machine, not the repository.
+1password-environments/
+docs/superpowers/plans/
+.local-build/
