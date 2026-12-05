@@ -23,6 +23,7 @@ let extensionUrl;
 let fixture;
 let metadataRequests = [];
 let browseRequests = [];
+let browseHeaders = [];
 let browseQueue = [];
 const pageErrors = [];
 
@@ -165,6 +166,7 @@ before(async () => {
       }
     } else if (url.pathname === "/youtubei/v1/browse") {
       browseRequests.push(request.postDataJSON());
+      browseHeaders.push(request.headers());
       const next = browseQueue.shift();
       if (!next) {
         await route.abort("failed");
@@ -622,6 +624,7 @@ test("Shorts tabs follow their page toggles, and History and the player stay vis
 
 test("history sync stores browse Shorts and a failed page keeps them", async () => {
   browseRequests = [];
+  browseHeaders = [];
   browseQueue = [
     {
       body: {
@@ -657,6 +660,11 @@ test("history sync stores browse Shorts and a failed page keeps them", async () 
     await expectHidden("ReelShort11", true);
     assert.equal(browseRequests[0].browseId, "FEhistory");
     assert.equal(browseRequests[1].continuation, "page-2");
+    assert.equal(browseHeaders.length >= 2, true);
+    for (const headers of browseHeaders) {
+      assert.match(headers.authorization, /^SAPISIDHASH /);
+      assert.equal(headers["x-goog-authuser"], "0");
+    }
     const saved = await options.evaluate(async () => {
       const stored = await chrome.storage.local.get("watchedShorts");
       return stored.watchedShorts;

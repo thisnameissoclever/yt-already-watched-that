@@ -400,6 +400,10 @@
     return headers;
   }
 
+  function clearContinuation(record, lockUntil) {
+    return saveRecord({ ...record, continuationToken: null, syncLockUntil: lockUntil }, SYNC_RECORD_FIELDS);
+  }
+
   async function syncHistory({
     apiKey,
     clientVersion,
@@ -466,7 +470,9 @@
         }),
       });
       if (!response.ok) {
-        throw new Error("Watch History request failed.");
+        const failure = new Error("Watch History request failed.");
+        failure.status = response.status;
+        throw failure;
       }
       return response.json();
     };
@@ -489,12 +495,23 @@
 
       let pages = 0;
       while (!record.backfillComplete && record.continuationToken && pages < HISTORY_PAGE_BUDGET && !stopped()) {
-        const payload = await fetchPage({ continuation: record.continuationToken });
+        // A stored token can expire or belong to another account. A 4xx or an unrecognized
+        // page means it will never work, so drop it and let the next recent fetch reseed it.
+        let payload;
+        try {
+          payload = await fetchPage({ continuation: record.continuationToken });
+        } catch (error) {
+          if (error.status >= 400 && error.status <= 499) {
+            record = await clearContinuation(record, lockUntil);
+          }
+          throw error;
+        }
         if (!payload) {
           break;
         }
         const parsed = parseHistoryBrowse(payload);
         if (!parsed.recognized) {
+          record = await clearContinuation(record, lockUntil);
           break;
         }
         record = { ...applyBackfill(record, parsed), syncLockUntil: lockUntil };
