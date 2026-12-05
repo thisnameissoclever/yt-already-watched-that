@@ -1,7 +1,19 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const crypto = require("node:crypto");
 const { test } = require("node:test");
+
+const auth = {
+  cookieSource: () => "SAPISID=fixture-sapisid",
+  origin: "https://www.youtube.com",
+  clock: () => 1_700_000_000_000,
+  cryptoImpl: crypto.webcrypto,
+};
+
+function expectedHash(timestamp, sapisid, origin) {
+  return crypto.createHash("sha1").update(timestamp + " " + sapisid + " " + origin).digest("hex");
+}
 
 function loadWatchedShorts() {
   const context = { console, globalThis: null };
@@ -193,15 +205,17 @@ function historyPage(ids, token) {
 
 function createFetch(pages) {
   const requests = [];
+  const headers = [];
   const fetchImpl = async (_url, init) => {
     requests.push(JSON.parse(init.body));
+    headers.push(init.headers);
     const page = pages.shift();
     if (!page) {
       return { ok: false, status: 500, async json() { throw new Error("no page"); } };
     }
     return page;
   };
-  return { fetchImpl, requests };
+  return { fetchImpl, requests, headers };
 }
 
 function okPage(json) {
@@ -230,6 +244,7 @@ test("syncHistory merges history at 100, keeps the backfill token, and stops aft
   const { fetchImpl, requests } = createFetch(pages);
 
   const first = await api.syncHistory({
+    ...auth,
     apiKey: "fixture",
     clientVersion: "fixture",
     reason: "startup",
@@ -269,6 +284,7 @@ test("a recent refresh does not move an existing backfill cursor", async () => {
   ]);
 
   const next = await withSilentWarn(() => api.syncHistory({
+    ...auth,
     apiKey: "fixture",
     clientVersion: "fixture",
     reason: "interval",
@@ -299,6 +315,7 @@ test("an unrecognized history page leaves the saved record alone", async () => {
   ]);
 
   const next = await withSilentWarn(() => api.syncHistory({
+    ...auth,
     apiKey: "fixture",
     clientVersion: "fixture",
     reason: "startup",
@@ -328,6 +345,7 @@ test("notePlayback never lowers a stored percent and a held lock skips sync", as
   await api.notePlayback("UrlShort111", 40);
   const { fetchImpl, requests } = createFetch([]);
   const skipped = await api.syncHistory({
+    ...auth,
     apiKey: "fixture",
     clientVersion: "fixture",
     reason: "startup",
@@ -353,6 +371,7 @@ test("leaving the player refreshes recent history after 30 seconds without reset
   const api = loadWatchedShortsWithChrome(chrome);
   const early = createFetch([okPage(historyPage(["ReelShort11"], "ignored"))]);
   await api.syncHistory({
+    ...auth,
     apiKey: "fixture",
     clientVersion: "fixture",
     reason: "leave",
@@ -363,6 +382,7 @@ test("leaving the player refreshes recent history after 30 seconds without reset
 
   const due = createFetch([okPage(historyPage(["ReelShort11"], "ignored"))]);
   const next = await api.syncHistory({
+    ...auth,
     apiKey: "fixture",
     clientVersion: "fixture",
     reason: "leave",
@@ -376,7 +396,7 @@ test("leaving the player refreshes recent history after 30 seconds without reset
   assert.equal(next.percents.ReelShort11, 100);
 });
 
-test("an unrecognized backfill page is requested once and keeps the saved token", async () => {
+test("an unrecognized backfill page is requested once and clears the saved token", async () => {
   const chrome = createChrome({
     watchedShorts: {
       percents: { ReelShort11: 100 },
@@ -394,6 +414,7 @@ test("an unrecognized backfill page is requested once and keeps the saved token"
   const { fetchImpl, requests } = createFetch(pages);
 
   const next = await api.syncHistory({
+    ...auth,
     apiKey: "fixture",
     clientVersion: "fixture",
     reason: "interval",
@@ -403,7 +424,7 @@ test("an unrecognized backfill page is requested once and keeps the saved token"
 
   assert.equal(requests.length, 1);
   assert.equal(requests[0].continuation, "saved-token");
-  assert.equal(next.continuationToken, "saved-token");
+  assert.equal(next.continuationToken, null);
   assert.equal(next.backfillComplete, false);
   assert.equal(next.percents.ReelShort11, 100);
   assert.equal(next.lastRecentFetchAt, 50_000);
@@ -428,6 +449,7 @@ test("notePlayback during an in-flight sync keeps the higher percent", async () 
   };
 
   const next = await api.syncHistory({
+    ...auth,
     apiKey: "fixture",
     clientVersion: "fixture",
     reason: "startup",
@@ -450,6 +472,7 @@ test("turning history sync off stops the next page", async () => {
     return okPage(historyPage(["ReelShort11"], "backfill-1"));
   };
   const next = await api.syncHistory({
+    ...auth,
     apiKey: "fixture",
     clientVersion: "fixture",
     reason: "startup",
@@ -532,4 +555,163 @@ test("Shorts tabs use the existing Subscriptions and channel scopes", () => {
   assert.equal(getPageScope("https://www.youtube.com/@name/posts"), "unsupported");
   assert.equal(getPageScope("https://www.youtube.com/feed/history"), "unsupported");
   assert.equal(getPageScope("https://www.youtube.com/shorts/ReelShort11"), "unsupported");
+});
+
+test("history requests carry the SAPISIDHASH authorization and session headers", async () => {
+  const api = loadWatchedShortsWithChrome(createChrome());
+  const { fetchImpl, headers } = createFetch([
+    okPage(historyPage(["ReelShort11"], "backfill-1")),
+    okPage(historyPage(["UrlShort111"], null)),
+  ]);
+  await api.syncHistory({
+    ...auth,
+    apiKey: "fixture",
+    clientVersion: "fixture",
+    sessionIndex: "2",
+    reason: "startup",
+    fetchImpl,
+    now: 1_000,
+  });
+
+  assert.equal(headers.length, 2);
+  const expected = "SAPISIDHASH 1700000000_" +
+    expectedHash(1700000000, "fixture-sapisid", "https://www.youtube.com");
+  for (const sent of headers) {
+    assert.equal(sent.authorization, expected);
+    assert.equal(sent["x-origin"], "https://www.youtube.com");
+    assert.equal(sent["x-goog-authuser"], "2");
+    assert.equal(sent["x-goog-pageid"], undefined);
+    assert.equal(sent["content-type"], "application/json");
+  }
+});
+
+test("a delegated session id is sent as x-goog-pageid", async () => {
+  const api = loadWatchedShortsWithChrome(createChrome());
+  const { fetchImpl, headers } = createFetch([okPage(historyPage(["ReelShort11"], null))]);
+  await api.syncHistory({
+    ...auth,
+    apiKey: "fixture",
+    clientVersion: "fixture",
+    delegatedSessionId: "brand-123",
+    reason: "startup",
+    fetchImpl,
+    now: 1_000,
+  });
+  assert.equal(headers[0]["x-goog-pageid"], "brand-123");
+  assert.equal(headers[0]["x-goog-authuser"], "0");
+});
+
+test("the __Secure-3PAPISID cookie is used when SAPISID is missing", async () => {
+  const api = loadWatchedShortsWithChrome(createChrome());
+  const { fetchImpl, headers } = createFetch([okPage(historyPage(["ReelShort11"], null))]);
+  await api.syncHistory({
+    ...auth,
+    cookieSource: () => "a=b; __Secure-3PAPISID=secure-value; c=d",
+    apiKey: "fixture",
+    clientVersion: "fixture",
+    reason: "startup",
+    fetchImpl,
+    now: 1_000,
+  });
+  assert.equal(headers[0].authorization, "SAPISIDHASH 1700000000_" +
+    expectedHash(1700000000, "secure-value", "https://www.youtube.com"));
+});
+
+test("without a SAPISID cookie no request is sent and the record is unchanged", async () => {
+  const saved = {
+    percents: { ReelShort11: 100 },
+    continuationToken: "saved-token",
+    backfillComplete: false,
+    lastRecentFetchAt: 0,
+    syncLockUntil: 0,
+  };
+  const chrome = createChrome({ watchedShorts: saved });
+  const api = loadWatchedShortsWithChrome(chrome);
+  const { fetchImpl, requests } = createFetch([okPage(historyPage(["UrlShort111"], null))]);
+  const next = await api.syncHistory({
+    ...auth,
+    cookieSource: () => "NID=abc; OTHERSAPISID=nope",
+    apiKey: "fixture",
+    clientVersion: "fixture",
+    reason: "startup",
+    fetchImpl,
+    now: 1_000,
+  });
+  assert.equal(requests.length, 0);
+  assert.deepEqual(next.percents, { ReelShort11: 100 });
+  assert.equal(next.continuationToken, "saved-token");
+  assert.equal(next.lastRecentFetchAt, 0);
+  assert.equal(next.syncLockUntil, 0);
+});
+
+function staleTokenChrome() {
+  return createChrome({
+    watchedShorts: {
+      percents: { ReelShort11: 100 },
+      continuationToken: "stale-token",
+      backfillComplete: false,
+      lastRecentFetchAt: 50_000,
+      syncLockUntil: 0,
+    },
+  });
+}
+
+async function syncOnce(api, fetchImpl, now = 50_000) {
+  return withSilentWarn(() => api.syncHistory({
+    ...auth,
+    apiKey: "fixture",
+    clientVersion: "fixture",
+    reason: "interval",
+    fetchImpl,
+    now,
+  }));
+}
+
+test("a 4xx on a continuation clears the token and keeps percents and backfillComplete", async () => {
+  for (const status of [400, 403, 404, 499]) {
+    const api = loadWatchedShortsWithChrome(staleTokenChrome());
+    const { fetchImpl, requests } = createFetch([{ ok: false, status, async json() { return {}; } }]);
+    const next = await syncOnce(api, fetchImpl);
+    assert.equal(requests.length, 1);
+    assert.equal(next.continuationToken, null);
+    assert.equal(next.backfillComplete, false);
+    assert.equal(next.percents.ReelShort11, 100);
+    assert.equal(next.syncLockUntil, 0);
+  }
+});
+
+test("a 5xx, 408, 429 or a thrown fetch on a continuation keeps the token", async () => {
+  const failures = [
+    async () => ({ ok: false, status: 503, async json() { return {}; } }),
+    async () => ({ ok: false, status: 408, async json() { return {}; } }),
+    async () => ({ ok: false, status: 429, async json() { return {}; } }),
+    async () => { throw new TypeError("network down"); },
+  ];
+  for (const fetchImpl of failures) {
+    const api = loadWatchedShortsWithChrome(staleTokenChrome());
+    const next = await syncOnce(api, fetchImpl);
+    assert.equal(next.continuationToken, "stale-token");
+    assert.equal(next.backfillComplete, false);
+    assert.equal(next.percents.ReelShort11, 100);
+  }
+});
+
+test("after a stale token is cleared the next due sync reseeds it and continues", async () => {
+  const api = loadWatchedShortsWithChrome(staleTokenChrome());
+  const cleared = await syncOnce(api, createFetch([
+    { ok: false, status: 400, async json() { return {}; } },
+  ]).fetchImpl);
+  assert.equal(cleared.continuationToken, null);
+
+  const { fetchImpl, requests } = createFetch([
+    okPage(historyPage(["UrlShort111"], "fresh-token")),
+    okPage(historyPage(["BadgeShort1"], null)),
+  ]);
+  const next = await syncOnce(api, fetchImpl, 50_000 + 11 * 60_000);
+  assert.equal(requests[0].browseId, "FEhistory");
+  assert.equal(requests[1].continuation, "fresh-token");
+  assert.equal(next.percents.UrlShort111, 100);
+  assert.equal(next.percents.BadgeShort1, 100);
+  assert.equal(next.continuationToken, null);
+  assert.equal(next.backfillComplete, true);
 });
