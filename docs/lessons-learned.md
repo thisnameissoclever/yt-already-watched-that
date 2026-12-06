@@ -1,5 +1,9 @@
 # Lessons learned
 
+## Include empty day sections in Watch History fixtures
+
+A signed-in history response included an item section without a list of videos. Version 1.0.7 treated the section as an unreadable history entry and paused at that page. Test a dated section with no contents between populated days and at a page boundary. Check what the scan saves, whether it follows the next page, and how many requests an immediate reopen makes.
+
 ## Test history upgrades from the state a previous release saved
 
 Version 1.0.6 could save a link to the next history page while retaining an earlier flag that the scan was complete. The sync loop obeyed the flag and skipped the link. Both channel tabs used the same local list, so changing the card selector would have missed the cause.

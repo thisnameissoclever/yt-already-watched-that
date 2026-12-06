@@ -258,7 +258,14 @@
           continue;
         }
         const section = item?.itemSectionRenderer;
-        if (section && Array.isArray(section.contents)) {
+        const emptyOrHeaderOnly = section && typeof section === "object" && !Array.isArray(section)
+          && Object.entries(section).every(([key, value]) => key === "header"
+            || (["trackingParams", "targetId", "sectionIdentifier"].includes(key) && typeof value === "string"));
+        const headerOnly = emptyOrHeaderOnly && Object.hasOwn(section, "header");
+        if (emptyOrHeaderOnly && !headerOnly) {
+          continue;
+        }
+        if (section && (Array.isArray(section.contents) || headerOnly)) {
           const header = section.header?.itemSectionHeaderRenderer?.title || section.header?.title;
           if (header) {
             day = parseDay(titleText(header), now, day);
@@ -268,14 +275,16 @@
             if (day) {
               priorGroupDay = day;
             }
-          } else if (!mayInheritSection) {
+          } else if (headerOnly || !mayInheritSection) {
             day = null;
           }
           mayInheritSection = false;
-          if (!day) {
+          if (header || headerOnly) {
+            noteDay();
+          } else if (!day) {
             result.lastDay = null;
           }
-          processList(section.contents, feedCursor);
+          processList(section.contents || [], feedCursor);
           continue;
         }
         const shelf = item?.reelShelfRenderer || item?.richShelfRenderer || item?.shelfRenderer
