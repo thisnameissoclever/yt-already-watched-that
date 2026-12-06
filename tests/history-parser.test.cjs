@@ -224,3 +224,47 @@ test('empty section metadata is inert but unknown or malformed fields stay uncer
     assert.equal(parsed.unknownDates, true);
   }
 });
+
+test('yearless continuation groups use the request date after an older empty heading', () => {
+  const heading = group('October 13', []).itemSectionRenderer.header;
+  const first = parseHistoryBrowse(page([
+    group('October 21', [short('ReelShort11')]),
+    { itemSectionRenderer: { header: heading, trackingParams: 'tracking' } },
+    token('next'),
+  ]), { now, cutoffDay: '2026-09-06' });
+  assert.equal(first.lastDay, '2026-10-13');
+  const next = parseHistoryBrowse({ continuationContents: { itemSectionContinuation: {
+    contents: [group('October 21', [short('UrlShort111')]), group('October 7', [short('BadgeShort1')])],
+  } } }, { now, cutoffDay: '2026-09-06', previousDay: first.lastDay });
+  assert.deepEqual(next.videoIds, ['UrlShort111', 'BadgeShort1']);
+  assert.deepEqual(next.historyRows.map((row) => row.day), ['2026-10-21', '2026-10-07']);
+  assert.equal(next.reachedCutoff, false);
+  assert.equal(next.unknownDates, false);
+});
+
+test('an empty heading older than the cutoff does not establish coverage', () => {
+  const heading = group('August 31', []).itemSectionRenderer.header;
+  const parsed = parseHistoryBrowse(page([
+    group('October 21', [short('ReelShort11')]),
+    { itemSectionRenderer: { header: heading } }, token('next'),
+  ]), { now, cutoffDay: '2026-09-06' });
+  assert.equal(parsed.reachedCutoff, false);
+  assert.equal(parsed.oldestDay, '2026-10-21');
+  assert.equal(parsed.lastDay, '2026-08-31');
+  const next = parseHistoryBrowse({ continuationContents: { itemSectionContinuation: {
+    contents: [short('UrlShort111')],
+  } } }, { now, cutoffDay: '2026-09-06', previousDay: parsed.lastDay });
+  assert.equal(next.reachedCutoff, true);
+  assert.deepEqual(next.videoIds, []);
+});
+
+test('yearless dates roll back from January into December and tolerate populated reordering', () => {
+  const jan = new Date(2026, 0, 2, 12);
+  const parsed = parseHistoryBrowse(page([
+    group('December 30', [short('ReelShort11')]),
+    group('December 31', [short('UrlShort111')]),
+  ]), { now: jan, cutoffDay: '2025-12-01' });
+  assert.deepEqual(parsed.historyRows.map((row) => row.day), ['2025-12-30', '2025-12-31']);
+  assert.deepEqual(parsed.videoIds, ['ReelShort11', 'UrlShort111']);
+  assert.equal(parsed.unknownDates, false);
+});
