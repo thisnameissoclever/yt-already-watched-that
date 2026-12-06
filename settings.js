@@ -4,6 +4,7 @@
   const STORAGE_KEY_ORDER = [
     "enabledGlobally",
     "thresholdPercent",
+    "historyMonths",
     "enabledOnHome",
     "enabledOnSubscriptions",
     "enabledOnVideoPage",
@@ -17,6 +18,7 @@
   const DEFAULT_SETTINGS = Object.freeze({
     enabledGlobally: true,
     thresholdPercent: 70,
+    historyMonths: 3,
     enabledOnHome: true,
     enabledOnSubscriptions: true,
     enabledOnVideoPage: true,
@@ -42,6 +44,8 @@
     return {
       enabledGlobally: partialSettings.enabledGlobally ?? DEFAULT_SETTINGS.enabledGlobally,
       thresholdPercent: clampThreshold(partialSettings.thresholdPercent),
+      historyMonths: [1, 3, 6, 12, "all"].includes(partialSettings.historyMonths)
+        ? partialSettings.historyMonths : DEFAULT_SETTINGS.historyMonths,
       enabledOnHome: partialSettings.enabledOnHome ?? DEFAULT_SETTINGS.enabledOnHome,
       enabledOnSubscriptions:
         partialSettings.enabledOnSubscriptions ?? DEFAULT_SETTINGS.enabledOnSubscriptions,

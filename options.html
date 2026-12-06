@@ -43,6 +43,29 @@
           <span>100%</span>
         </div>
         <p class="supporting">0% hides any video with visible watched progress. 100% hides only fully watched videos.</p>
+        <div class="history-setting">
+          <div class="history-setting-row">
+            <div class="history-setting-copy">
+              <label for="shortsHistoryRange">Search Watch History for more watched Shorts</label>
+              <button class="history-info-button" type="button" aria-label="About shortening the history range"
+                aria-controls="shortsRangeDetail" aria-describedby="shortsRangeDetail" aria-expanded="false">
+                <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                  <circle cx="10" cy="10" r="7.5" stroke="currentColor" stroke-width="1.5" />
+                  <circle cx="10" cy="6.8" r="0.9" fill="currentColor" />
+                  <path d="M10 9.6v4.1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                </svg>
+              </button>
+              <p class="history-detail" id="shortsRangeDetail" role="tooltip" hidden>Shorts already found stay hidden when you shorten the range.</p>
+            </div>
+            <select id="shortsHistoryRange">
+              <option value="1">1 month</option>
+              <option value="3" selected>3 months</option>
+              <option value="6">6 months</option>
+              <option value="12">12 months</option>
+              <option value="all">All available history</option>
+            </select>
+          </div>
+        </div>
       </section>
 
       <section class="card">
@@ -68,7 +91,7 @@
         </p>
         <label class="toggle">
           <input id="enabledOnChannelVideos" type="checkbox">
-          <span>Channel Home and Videos</span>
+          <span>Channel Home, Videos, and Shorts</span>
         </label>
         <label class="toggle">
           <input id="enabledOnSubscriptions" type="checkbox">

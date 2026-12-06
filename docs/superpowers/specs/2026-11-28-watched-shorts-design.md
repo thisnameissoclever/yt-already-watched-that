@@ -1,5 +1,7 @@
 # Watched Shorts
 
+This document describes the original watched Shorts design. For the current history range, refresh behavior, and upgrade recovery, see [Watched Shorts in the README](../../../README.md#watched-shorts).
+
 Stop YouTube Reruns hides a regular video when YouTube draws a watched-progress bar on its thumbnail. A Shorts card links to `/shorts/` and has no such bar, so the extension leaves it visible. YouTube still records those views in Watch History, and this browser can observe a Short while it plays.
 
 This design adds both sources. History covers Shorts already watched on this account, including other devices. Live playback hides a Short in this browser as soon as it passes the existing threshold, without waiting for the next history refresh.
