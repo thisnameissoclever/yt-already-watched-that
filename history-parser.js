@@ -202,6 +202,13 @@
       || renderer?.content?.richGridRenderer?.contents;
   }
 
+  function isFeedDecoration(item) {
+    return Boolean(item?.messageRenderer || item?.adSlotRenderer || item?.promotedSparklesWebRenderer
+      || item?.separatorRenderer || item?.horizontalSeparatorRenderer || item?.dividerRenderer
+      || item?.chipCloudChipRenderer || item?.chipCloudRenderer || item?.feedFilterChipBarRenderer
+      || item?.backgroundPromoRenderer);
+  }
+
   function parseHistoryBrowse(payload, options = {}) {
     const result = {
       recognized: false, videoIds: [], continuationToken: null, oldestDay: null,
@@ -239,7 +246,10 @@
 
     function processList(items, feedCursor = true) {
       for (const entry of items) {
-        const item = entry?.richItemRenderer?.content || entry;
+        const item = entry?.richItemRenderer?.content || entry?.richSectionRenderer?.content || entry;
+        if (isFeedDecoration(item)) {
+          continue;
+        }
         const token = tokenOf(item);
         if (token) {
           if (feedCursor) {
@@ -262,11 +272,14 @@
             day = null;
           }
           mayInheritSection = false;
-          noteDay();
+          if (!day) {
+            result.lastDay = null;
+          }
           processList(section.contents, feedCursor);
           continue;
         }
-        const shelf = item?.reelShelfRenderer || item?.richShelfRenderer || item?.shelfRenderer || item?.richGridRenderer;
+        const shelf = item?.reelShelfRenderer || item?.richShelfRenderer || item?.shelfRenderer
+          || item?.richGridRenderer || item?.gridShelfViewModel;
         if (shelf) {
           const children = nestedItems(shelf);
           if (Array.isArray(children)) {
@@ -281,11 +294,9 @@
         const row = item;
         mayInheritSection = false;
         if (!row?.videoRenderer && !row?.reelItemRenderer && !row?.shortsLockupViewModel && !row?.lockupViewModel) {
-          if (!row?.chipCloudChipRenderer) {
-            result.unknownDates = true;
-            result.lastDay = null;
-            day = null;
-          }
+          result.unknownDates = true;
+          result.lastDay = null;
+          day = null;
           continue;
         }
         const id = rowId(row) || shortId(row);

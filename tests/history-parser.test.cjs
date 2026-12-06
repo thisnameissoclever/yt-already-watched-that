@@ -107,3 +107,38 @@ test('reads legacy item section continuation and its feed token', () => {
   assert.deepEqual(parsed.videoIds, ['ReelShort11']);
   assert.equal(parsed.continuationToken, 'legacy-next');
 });
+
+test('skips feed decorations without losing a trusted watch day', () => {
+  const decorations = [
+    { messageRenderer: {} }, { adSlotRenderer: {} }, { separatorRenderer: {} },
+    { feedFilterChipBarRenderer: {} }, { chipCloudChipRenderer: {} },
+  ];
+  const r = parseHistoryBrowse(page([group('Today', [short('ReelShort11'), ...decorations, short('UrlShort111')])]), { now, cutoffDay: '2026-01-01' });
+  assert.deepEqual(r.videoIds, ['ReelShort11', 'UrlShort111']);
+  assert.equal(r.lastDay, '2026-12-06');
+  assert.equal(r.unknownDates, false);
+  const empty = parseHistoryBrowse(page([{ itemSectionRenderer: { contents: [{ messageRenderer: {} }] } }]), { now, cutoffDay: '2026-01-01' });
+  assert.equal(empty.unknownDates, false);
+});
+
+test('unwraps a grid shelf in a rich section and ignores its cursor', () => {
+  const shelf = { richSectionRenderer: { content: { gridShelfViewModel: { contents: [
+    { shortsLockupViewModel: { videoId: 'ReelShort11', onTap: { url: '/shorts/ReelShort11' } } },
+    token('shelf-cursor'),
+  ] } } } };
+  const r = parseHistoryBrowse(page([group('Today', [shelf]), token('feed-cursor')]), { now, cutoffDay: '2026-01-01' });
+  assert.deepEqual(r.videoIds, ['ReelShort11']);
+  assert.equal(r.continuationToken, 'feed-cursor');
+  assert.equal(r.unknownDates, false);
+});
+
+test('accepts Shorts URLs and badges but not an ordinary title', () => {
+  const row = (videoId, extra) => ({ videoRenderer: { videoId, ...extra } });
+  const r = parseHistoryBrowse(page([group('Today', [
+    row('UrlShort111', { navigationEndpoint: { url: '/shorts/UrlShort111' } }),
+    row('BadgeShort1', { badges: [{ metadataBadgeRenderer: { label: 'Shorts' } }] }),
+    row('TitleShort1', { title: { simpleText: 'Shorts' } }),
+  ])]), { now, cutoffDay: '2026-01-01' });
+  assert.deepEqual(r.videoIds, ['UrlShort111', 'BadgeShort1']);
+  assert.equal(r.unknownDates, false);
+});

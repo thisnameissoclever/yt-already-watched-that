@@ -4,6 +4,7 @@
   const STORAGE_KEY = "watchedShorts";
   const HISTORY_PAGE_BUDGET = 4;
   const BATCH_COOLDOWN_MS = 30 * 1000;
+  const UNCERTAIN_RETRY_MS = 10 * 60 * 1000;
   const RECENT_FETCH_INTERVAL_MS = 10 * 60 * 1000;
   const LEAVE_FETCH_INTERVAL_MS = 30 * 1000;
   const SYNC_LOCK_MS = 2 * 60 * 1000;
@@ -62,6 +63,9 @@
       coveredThroughDay: null,
       historyExhausted: false,
       historyIncomplete: false,
+      uncertainHeadAt: 0,
+      uncertainBackfillAt: 0,
+      uncertainRefreshAt: 0,
       historyTarget: null,
       boundaryHead: false,
       backfillPreviousDay: null,
@@ -108,6 +112,9 @@
     record.coveredThroughDay = typeof value.coveredThroughDay === "string" ? value.coveredThroughDay : null;
     record.historyExhausted = value.historyExhausted === true;
     record.historyIncomplete = value.historyIncomplete === true;
+    for (const field of ["uncertainHeadAt", "uncertainBackfillAt", "uncertainRefreshAt"]) {
+      record[field] = Number.isFinite(value[field]) ? value[field] : 0;
+    }
     record.historyTarget = [1, 3, 6, 12, "all"].includes(value.historyTarget) ? value.historyTarget : null;
     record.boundaryHead = value.boundaryHead === true;
     record.backfillPreviousDay = typeof value.backfillPreviousDay === "string" ? value.backfillPreviousDay : null;
@@ -152,6 +159,7 @@
     "lastRecentFetchAt",
     "syncLockUntil", "historyVersion", "coveredThroughDay", "historyExhausted",
     "backfillPreviousDay", "lastBatchAt", "refreshToken", "boundaryHead", "historyIncomplete", "historyTarget",
+    "uncertainHeadAt", "uncertainBackfillAt", "uncertainRefreshAt",
     "refreshPreviousDay", "refreshSinceDay", "headSignature", "refreshSignature",
     "pendingHeadSignature", "lastHeadAttemptAt",
   ];
@@ -250,7 +258,7 @@
 
   async function syncHistoryCore({
     apiKey, clientVersion, sessionIndex = "0", delegatedSessionId, reason,
-    fetchImpl = global.fetch, now = Date.now(), shouldContinue,
+    fetchImpl = global.fetch, now = Date.now(), shouldContinue, isRangeCurrent,
     cookieSource = () => global.document.cookie, origin = global.location?.origin,
     clock = Date.now, cryptoImpl = global.crypto, historyMonths = 3,
   }) {
@@ -284,17 +292,25 @@
         record.boundaryHead = false;
       }
     }
-    const headAttemptDue = reason === "settings" || !record.lastHeadAttemptAt || now - record.lastHeadAttemptAt >= BATCH_COOLDOWN_MS;
-    const recentDue = headAttemptDue && (!record.lastRecentFetchAt || now - record.lastRecentFetchAt >= RECENT_FETCH_INTERVAL_MS ||
-      (reason === "leave" && now - record.lastRecentFetchAt >= LEAVE_FETCH_INTERVAL_MS));
+    const retryDue = (timestamp) => reason === "settings" || !timestamp || now - timestamp >= UNCERTAIN_RETRY_MS;
+    const headAttemptDue = (reason === "settings" || !record.lastHeadAttemptAt ||
+      now - record.lastHeadAttemptAt >= BATCH_COOLDOWN_MS) && retryDue(record.uncertainHeadAt);
+    const recentDue = headAttemptDue && (!record.lastRecentFetchAt ||
+      now - record.lastRecentFetchAt >= RECENT_FETCH_INTERVAL_MS ||
+      (reason === "leave" && now - record.lastRecentFetchAt >= LEAVE_FETCH_INTERVAL_MS) ||
+      Boolean(record.uncertainHeadAt));
     const batchDue = reason === "settings" || !record.lastBatchAt || now - record.lastBatchAt >= BATCH_COOLDOWN_MS;
-    if (!recentDue && (!batchDue || (record.backfillComplete && !record.refreshToken))) {
+    const continuationDue = record.refreshToken ? retryDue(record.uncertainRefreshAt) :
+      (!record.backfillComplete && record.continuationToken && retryDue(record.uncertainBackfillAt));
+    if (!recentDue && (!batchDue || !continuationDue || !retryDue(record.uncertainHeadAt))) {
       return record;
     }
     const stopped = () => typeof shouldContinue === "function" && !shouldContinue();
     let lockUntil = now + SYNC_LOCK_MS;
     let locked = false;
     let pages = 0;
+    let uncertainHeadThisRun = false;
+    const staleRange = Symbol("stale history range");
     const fetchPage = async (extra) => {
       lockUntil = Date.now() + SYNC_LOCK_MS;
       record = await saveRecord({ ...record, syncLockUntil: lockUntil }, SYNC_RECORD_FIELDS);
@@ -307,20 +323,24 @@
           hl: "en", gl: "US", timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
           utcOffsetMinutes: -localDate.getTimezoneOffset() } }, ...extra }),
       });
+      if (typeof isRangeCurrent === "function" && !isRangeCurrent()) {
+        throw staleRange;
+      }
       if (!response.ok) {
         const error = new Error("Watch History request failed.");
         error.status = response.status;
         throw error;
       }
-      return response.json();
+      const payload = await response.json();
+      if (typeof isRangeCurrent === "function" && !isRangeCurrent()) {
+        throw staleRange;
+      }
+      return payload;
     };
     const parse = (payload, previousDay, limit = cutoffDay) =>
       parser.parseHistoryBrowse(payload, { now, cutoffDay: limit, previousDay });
     const merge = (parsed) => {
       record.percents = mergePercents(record.percents, historyPercents(parsed.videoIds));
-      if (parsed.unknownDates) {
-        record.historyIncomplete = true;
-      }
     };
     try {
       record = await saveRecord({ ...record, syncLockUntil: lockUntil }, SYNC_RECORD_FIELDS);
@@ -332,48 +352,62 @@
         pages++;
         if (parsed.recognized) {
           merge(parsed);
-          const signature = record.refreshSignature.length ? record.refreshSignature : record.headSignature;
-          const sinceDay = record.refreshSinceDay || (record.lastRecentFetchAt ? localDay(record.lastRecentFetchAt) : null);
-          const newSignature = headSignature(parsed);
-          const passedDay = sinceDay && parsed.oldestDay && parsed.oldestDay < sinceDay;
-          if (sinceDay && !overlaps(parsed.historyRows || [], signature) &&
-              parsed.continuationToken && !parsed.reachedCutoff && !passedDay) {
-            record.refreshToken = parsed.continuationToken;
-            record.refreshPreviousDay = parsed.lastDay;
-            record.refreshSignature = signature;
-            record.refreshSinceDay = sinceDay;
-            record.pendingHeadSignature = newSignature;
+          if (parsed.unknownDates && cutoffDay !== null) {
+            record.historyIncomplete = true;
+            record.uncertainHeadAt = now;
+            uncertainHeadThisRun = true;
+            record = await saveRecord(record, SYNC_RECORD_FIELDS);
           } else {
-            if (newSignature.length) record.headSignature = newSignature;
-            record.refreshSignature = [];
-            record.refreshSinceDay = null;
-            record.pendingHeadSignature = [];
-          }
-          record.lastRecentFetchAt = now;
-          if (!record.backfillComplete && !record.continuationToken && !record.historyExhausted) {
-            record.continuationToken = parsed.continuationToken;
-            record.backfillPreviousDay = parsed.lastDay;
-            if (parsed.reachedCutoff) {
-              record.backfillComplete = true;
-              record.coveredThroughDay = cutoffDay;
-              record.boundaryHead = true;
-              record.continuationToken = null;
-              record.backfillPreviousDay = null;
-            } else if (!parsed.continuationToken) {
-              record.historyExhausted = !record.historyIncomplete;
-              record.historyTarget = months;
-              record.backfillComplete = true;
+            const repaired = Boolean(record.uncertainHeadAt);
+            record.uncertainHeadAt = 0;
+            if (repaired && !record.uncertainBackfillAt && !record.uncertainRefreshAt) record.historyIncomplete = false;
+            const signature = record.refreshSignature.length ? record.refreshSignature : record.headSignature;
+            const sinceDay = record.refreshSinceDay || (record.lastRecentFetchAt ? localDay(record.lastRecentFetchAt) : null);
+            const newSignature = headSignature(parsed);
+            const passedDay = sinceDay && parsed.oldestDay && parsed.oldestDay < sinceDay;
+            if (sinceDay && !overlaps(parsed.historyRows || [], signature) &&
+                parsed.continuationToken && !parsed.reachedCutoff && !passedDay) {
+              record.refreshToken = parsed.continuationToken;
+              record.refreshPreviousDay = parsed.lastDay;
+              record.refreshSignature = signature;
+              record.refreshSinceDay = sinceDay;
+              record.pendingHeadSignature = newSignature;
+            } else {
+              if (newSignature.length) record.headSignature = newSignature;
+              record.refreshSignature = [];
+              record.refreshSinceDay = null;
+              record.pendingHeadSignature = [];
             }
+            record.lastRecentFetchAt = now;
+            if (!record.backfillComplete && !record.continuationToken && !record.historyExhausted) {
+              record.continuationToken = parsed.continuationToken;
+              record.backfillPreviousDay = parsed.lastDay;
+              if (parsed.reachedCutoff) {
+                record.backfillComplete = true;
+                record.coveredThroughDay = cutoffDay;
+                record.boundaryHead = true;
+                record.continuationToken = null;
+                record.backfillPreviousDay = null;
+              } else if (!parsed.continuationToken) {
+                record.historyExhausted = !record.historyIncomplete;
+                record.historyTarget = months;
+                record.backfillComplete = true;
+              }
+            }
+            record = await saveRecord(record, SYNC_RECORD_FIELDS);
           }
-          record = await saveRecord(record, SYNC_RECORD_FIELDS);
         }
       }
-      if (batchDue && !stopped()) {
+      if (batchDue && !uncertainHeadThisRun && retryDue(record.uncertainHeadAt) && !stopped()) {
         record.lastBatchAt = now;
         while (pages < HISTORY_PAGE_BUDGET && !stopped()) {
           const refresh = Boolean(record.refreshToken);
           const token = refresh ? record.refreshToken : (!record.backfillComplete && record.continuationToken);
           if (!token) {
+            break;
+          }
+          const uncertaintyAt = refresh ? record.uncertainRefreshAt : record.uncertainBackfillAt;
+          if (!retryDue(uncertaintyAt)) {
             break;
           }
           const previousDay = refresh ? record.refreshPreviousDay : record.backfillPreviousDay;
@@ -400,6 +434,19 @@
             break;
           }
           merge(parsed);
+          if (parsed.unknownDates && cutoffDay !== null) {
+            record.historyIncomplete = true;
+            if (refresh) record.uncertainRefreshAt = now;
+            else record.uncertainBackfillAt = now;
+            record = await saveRecord(record, SYNC_RECORD_FIELDS);
+            break;
+          }
+          const repaired = Boolean(refresh ? record.uncertainRefreshAt : record.uncertainBackfillAt);
+          if (refresh) record.uncertainRefreshAt = 0;
+          else record.uncertainBackfillAt = 0;
+          if (repaired && !record.uncertainHeadAt && !record.uncertainBackfillAt && !record.uncertainRefreshAt) {
+            record.historyIncomplete = false;
+          }
           if (refresh) {
             const found = overlaps(parsed.historyRows || [], record.refreshSignature);
             const passedDay = record.refreshSinceDay && parsed.oldestDay && parsed.oldestDay < record.refreshSinceDay;
@@ -414,7 +461,7 @@
           } else if (parsed.reachedCutoff) {
             // Preserve the input cursor to revisit the boundary page if coverage widens.
             record.backfillComplete = true;
-              record.coveredThroughDay = cutoffDay;
+            record.coveredThroughDay = cutoffDay;
           } else {
             record.continuationToken = parsed.continuationToken;
             record.backfillPreviousDay = parsed.lastDay;
@@ -429,7 +476,9 @@
         record = await saveRecord(record, SYNC_RECORD_FIELDS);
       }
     } catch (error) {
-      warnHistoryFailure(error);
+      if (error !== staleRange) {
+        warnHistoryFailure(error);
+      }
     } finally {
       if (locked) {
         try {

@@ -1144,6 +1144,7 @@
       delegatedSessionId: config.delegatedSessionId,
       reason,
       historyMonths,
+      isRangeCurrent: () => activeSettings.historyMonths === historyMonths,
       shouldContinue: () => activeSettings.enabledGlobally && activeSettings.historyMonths === historyMonths,
     }).catch((error) => {
       console.warn("Stop YouTube Reruns could not read Watch History.", error);

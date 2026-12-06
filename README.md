@@ -81,6 +81,8 @@ The history range uses the day you watched a Short. For example, a three-month s
 
 The extension saves its place between batches of up to four history pages. After it covers the selected range, reopening YouTube during the refresh interval makes no history request. A refresh normally reads the newest page and stops when it finds familiar entries. If new watches span several pages, it catches up in batches. An expired page link can require a new search from the newest page. Updating from 1.0.6 starts one dated search and keeps your saved Shorts.
 
+If YouTube returns a history page with a watch date the extension cannot read, a month-limited search saves its place and can retry that page after ten minutes. Choosing **All available history** lets the extension import identifiable Shorts even when their watch dates are missing.
+
 These records hide Shorts on Home, Subscriptions including `/feed/subscriptions/shorts`, channel Home, Videos, and the channel Shorts tab, video suggestions, playlists, and search when search filtering is on. The History page and the Shorts player stay visible. The player page is where playback is recorded.
 
 ## Browser tests
