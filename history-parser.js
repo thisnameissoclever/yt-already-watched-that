@@ -41,7 +41,7 @@
     return Array.isArray(title?.runs) ? title.runs.map((run) => run?.text || "").join("") : "";
   }
 
-  function parseDay(text, now, referenceDay) {
+  function parseDay(text, now) {
     const label = text.trim().toLowerCase();
     const current = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12);
     if (label === "today") {
@@ -69,13 +69,12 @@
     if (month < 0) {
       return null;
     }
-    const reference = dayDate(referenceDay) || current;
-    let year = match[3] ? Number(match[3]) : reference.getFullYear();
+    let year = match[3] ? Number(match[3]) : current.getFullYear();
     let date = new Date(year, month, Number(match[2]), 12);
     if (date.getMonth() !== month || date.getDate() !== Number(match[2])) {
       return null;
     }
-    if (!match[3] && date > reference) {
+    if (!match[3] && date > current) {
       year--;
       date = new Date(year, month, Number(match[2]), 12);
     }
@@ -225,7 +224,6 @@
     }
     const cutoff = dayDate(options.cutoffDay) ? options.cutoffDay : null;
     let day = feed.continuation && dayDate(options.previousDay) ? options.previousDay : null;
-    let priorGroupDay = day;
     let pastCutoff = false;
     let mayInheritSection = feed.continuation;
     const seen = new Set();
@@ -258,24 +256,33 @@
           continue;
         }
         const section = item?.itemSectionRenderer;
-        if (section && Array.isArray(section.contents)) {
+        const emptyOrHeaderOnly = section && typeof section === "object" && !Array.isArray(section)
+          && Object.entries(section).every(([key, value]) => key === "header"
+            || (["trackingParams", "targetId", "sectionIdentifier"].includes(key) && typeof value === "string"));
+        const headerOnly = emptyOrHeaderOnly && Object.hasOwn(section, "header");
+        if (emptyOrHeaderOnly && !headerOnly) {
+          continue;
+        }
+        if (section && (Array.isArray(section.contents) || headerOnly)) {
           const header = section.header?.itemSectionHeaderRenderer?.title || section.header?.title;
           if (header) {
-            day = parseDay(titleText(header), now, day);
-            if (day && (day > dayString(now) || (priorGroupDay && day > priorGroupDay))) {
+            day = parseDay(titleText(header), now);
+            if (day && day > dayString(now)) {
               day = null;
             }
-            if (day) {
-              priorGroupDay = day;
-            }
-          } else if (!mayInheritSection) {
+          } else if (headerOnly || !mayInheritSection) {
             day = null;
           }
           mayInheritSection = false;
-          if (!day) {
+          if (header || headerOnly) {
+            result.lastDay = day;
+            if (!day) {
+              result.unknownDates = true;
+            }
+          } else if (!day) {
             result.lastDay = null;
           }
-          processList(section.contents, feedCursor);
+          processList(section.contents || [], feedCursor);
           continue;
         }
         const shelf = item?.reelShelfRenderer || item?.richShelfRenderer || item?.shelfRenderer

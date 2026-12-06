@@ -142,3 +142,129 @@ test('accepts Shorts URLs and badges but not an ordinary title', () => {
   assert.deepEqual(r.videoIds, ['UrlShort111', 'BadgeShort1']);
   assert.equal(r.unknownDates, false);
 });
+
+test('an empty item section preserves the surrounding dated history', () => {
+  const parsed = parseHistoryBrowse(page([
+    group('October 21', [short('ReelShort11')]),
+    { itemSectionRenderer: {} },
+    group('October 13', [short('UrlShort111')]),
+  ]), { now, cutoffDay: '2026-01-01' });
+  assert.deepEqual(parsed.videoIds, ['ReelShort11', 'UrlShort111']);
+  assert.equal(parsed.unknownDates, false);
+  assert.equal(parsed.lastDay, '2026-10-13');
+});
+
+test('a heading without contents supplies the day for a later continuation', () => {
+  const heading = group('October 21', []).itemSectionRenderer.header;
+  const parsed = parseHistoryBrowse(page([
+    group('October 22', [short('ReelShort11')]),
+    { itemSectionRenderer: { header: heading } },
+    token('next'),
+  ]), { now, cutoffDay: '2026-01-01' });
+  assert.equal(parsed.unknownDates, false);
+  assert.equal(parsed.lastDay, '2026-10-21');
+  const next = parseHistoryBrowse({ continuationContents: { itemSectionContinuation: {
+    contents: [short('UrlShort111')],
+  } } }, { now, cutoffDay: '2026-01-01', previousDay: parsed.lastDay });
+  assert.deepEqual(next.videoIds, ['UrlShort111']);
+  assert.equal(next.historyRows[0].day, '2026-10-21');
+});
+
+test('a heading beyond the cutoff is recorded without importing a later bare row', () => {
+  const heading = group('October 13', []).itemSectionRenderer.header;
+  const parsed = parseHistoryBrowse(page([
+    { itemSectionRenderer: { header: heading } }, short('ReelShort11'),
+  ]), { now, cutoffDay: '2026-10-20' });
+  assert.deepEqual(parsed.videoIds, []);
+  assert.equal(parsed.reachedCutoff, true);
+  assert.equal(parsed.oldestDay, '2026-10-13');
+});
+
+test('malformed or unknown omitted section contents remain uncertain', () => {
+  const heading = group('October 21', []).itemSectionRenderer.header;
+  for (const itemSectionRenderer of [
+    { contents: null },
+    { header: {} },
+    { header: heading, contents: {} },
+    { header: { itemSectionHeaderRenderer: { title: { simpleText: 'Unrecognized day' } } } },
+    { unexpectedRenderer: {} },
+  ]) {
+    const parsed = parseHistoryBrowse(page([{ itemSectionRenderer }, short('ReelShort11')]), { now, cutoffDay: '2026-01-01' });
+    assert.equal(parsed.unknownDates, true);
+    assert.deepEqual(parsed.videoIds, []);
+  }
+});
+
+test('header-only section metadata preserves the dated boundary', () => {
+  const heading = group('October 13', []).itemSectionRenderer.header;
+  const parsed = parseHistoryBrowse(page([
+    { itemSectionRenderer: { header: heading, trackingParams: 'tracking', targetId: 'history', sectionIdentifier: 'section' } },
+    short('ReelShort11'),
+  ]), { now, cutoffDay: '2026-10-20' });
+  assert.equal(parsed.unknownDates, false);
+  assert.equal(parsed.reachedCutoff, true);
+  assert.equal(parsed.lastDay, '2026-10-13');
+  assert.deepEqual(parsed.videoIds, []);
+});
+
+test('empty section metadata is inert but unknown or malformed fields stay uncertain', () => {
+  const inert = parseHistoryBrowse(page([
+    group('October 21', [short('ReelShort11')]),
+    { itemSectionRenderer: { trackingParams: 'tracking', targetId: 'history', sectionIdentifier: 'section' } },
+    short('UrlShort111'),
+  ]), { now, cutoffDay: '2026-01-01' });
+  assert.equal(inert.unknownDates, false);
+  assert.deepEqual(inert.videoIds, ['ReelShort11', 'UrlShort111']);
+  for (const itemSectionRenderer of [
+    { trackingParams: {} },
+    { targetId: 'history', unexpectedRenderer: {} },
+    { trackingParams: 'tracking', contents: null },
+  ]) {
+    const parsed = parseHistoryBrowse(page([{ itemSectionRenderer }]), { now, cutoffDay: '2026-01-01' });
+    assert.equal(parsed.unknownDates, true);
+  }
+});
+
+test('yearless continuation groups use the request date after an older empty heading', () => {
+  const heading = group('October 13', []).itemSectionRenderer.header;
+  const first = parseHistoryBrowse(page([
+    group('October 21', [short('ReelShort11')]),
+    { itemSectionRenderer: { header: heading, trackingParams: 'tracking' } },
+    token('next'),
+  ]), { now, cutoffDay: '2026-09-06' });
+  assert.equal(first.lastDay, '2026-10-13');
+  const next = parseHistoryBrowse({ continuationContents: { itemSectionContinuation: {
+    contents: [group('October 21', [short('UrlShort111')]), group('October 7', [short('BadgeShort1')])],
+  } } }, { now, cutoffDay: '2026-09-06', previousDay: first.lastDay });
+  assert.deepEqual(next.videoIds, ['UrlShort111', 'BadgeShort1']);
+  assert.deepEqual(next.historyRows.map((row) => row.day), ['2026-10-21', '2026-10-07']);
+  assert.equal(next.reachedCutoff, false);
+  assert.equal(next.unknownDates, false);
+});
+
+test('an empty heading older than the cutoff does not establish coverage', () => {
+  const heading = group('August 31', []).itemSectionRenderer.header;
+  const parsed = parseHistoryBrowse(page([
+    group('October 21', [short('ReelShort11')]),
+    { itemSectionRenderer: { header: heading } }, token('next'),
+  ]), { now, cutoffDay: '2026-09-06' });
+  assert.equal(parsed.reachedCutoff, false);
+  assert.equal(parsed.oldestDay, '2026-10-21');
+  assert.equal(parsed.lastDay, '2026-08-31');
+  const next = parseHistoryBrowse({ continuationContents: { itemSectionContinuation: {
+    contents: [short('UrlShort111')],
+  } } }, { now, cutoffDay: '2026-09-06', previousDay: parsed.lastDay });
+  assert.equal(next.reachedCutoff, true);
+  assert.deepEqual(next.videoIds, []);
+});
+
+test('yearless dates roll back from January into December and tolerate populated reordering', () => {
+  const jan = new Date(2026, 0, 2, 12);
+  const parsed = parseHistoryBrowse(page([
+    group('December 30', [short('ReelShort11')]),
+    group('December 31', [short('UrlShort111')]),
+  ]), { now: jan, cutoffDay: '2025-12-01' });
+  assert.deepEqual(parsed.historyRows.map((row) => row.day), ['2025-12-30', '2025-12-31']);
+  assert.deepEqual(parsed.videoIds, ['ReelShort11', 'UrlShort111']);
+  assert.equal(parsed.unknownDates, false);
+});

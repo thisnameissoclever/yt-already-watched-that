@@ -1,5 +1,11 @@
 # Lessons learned
 
+## Include empty day sections in Watch History fixtures
+
+A signed-in history response included an item section without a list of videos. Version 1.0.7 treated the section as an unreadable history entry and paused at that page. YouTube also returned an empty October 13 section at the end of one page and October 21 at the start of the next. Using the preceding heading to infer the year put those October 21 watches in the previous year.
+
+Test an empty dated section between populated days and at a page boundary. Check that the scan uses populated rows to establish the cutoff, retains the dates of overlapping pages, and makes no new history request on a fresh reopen.
+
 ## Test history upgrades from the state a previous release saved
 
 Version 1.0.6 could save a link to the next history page while retaining an earlier flag that the scan was complete. The sync loop obeyed the flag and skipped the link. Both channel tabs used the same local list, so changing the card selector would have missed the cause.
