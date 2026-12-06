@@ -1,188 +1,16 @@
 (function initWatchedShorts(global) {
   const VIDEO_ID_PATTERN = /^[A-Za-z0-9_-]{11}$/;
-  const SHORTS_URL_PATTERN = /\/shorts\/([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])/;
   const PLAYBACK_WRITE_INTERVAL_MS = 2000;
   const STORAGE_KEY = "watchedShorts";
-  const HISTORY_PAGE_BUDGET = 20;
+  const HISTORY_PAGE_BUDGET = 4;
+  const BATCH_COOLDOWN_MS = 30 * 1000;
+  const UNCERTAIN_RETRY_MS = 10 * 60 * 1000;
   const RECENT_FETCH_INTERVAL_MS = 10 * 60 * 1000;
   const LEAVE_FETCH_INTERVAL_MS = 30 * 1000;
   const SYNC_LOCK_MS = 2 * 60 * 1000;
 
   function isVideoId(value) {
     return typeof value === "string" && VIDEO_ID_PATTERN.test(value);
-  }
-
-  function walk(value, visit, depth) {
-    if (!value || typeof value !== "object" || depth > 40) {
-      return;
-    }
-    visit(value);
-    const children = Array.isArray(value) ? value : Object.values(value);
-    children.forEach((child) => walk(child, visit, depth + 1));
-  }
-
-  function continuationFrom(payload) {
-    const tokens = [];
-    walk(payload, (value) => {
-      const token = value.continuationItemRenderer?.continuationEndpoint?.continuationCommand?.token
-        ?? value.continuationItemViewModel?.continuationEndpoint?.continuationCommand?.token;
-      if (typeof token === "string" && token) {
-        tokens.push(token);
-      }
-    }, 0);
-    return tokens.length ? tokens[tokens.length - 1] : null;
-  }
-
-  function collectItemLists(node, lists, depth) {
-    if (!node || typeof node !== "object" || depth > 40) {
-      return;
-    }
-    if (Array.isArray(node)) {
-      node.forEach((entry) => collectItemLists(entry, lists, depth + 1));
-      return;
-    }
-    for (const [key, value] of Object.entries(node)) {
-      if ((key === "contents" || key === "items") && Array.isArray(value)) {
-        lists.push(value);
-      }
-      collectItemLists(value, lists, depth + 1);
-    }
-  }
-
-  function textIsShorts(value) {
-    return typeof value === "string" && value.trim().toLowerCase() === "shorts";
-  }
-
-  function keyMarksBadgeZone(key) {
-    return /badge|overlay/i.test(key);
-  }
-
-  function subtreeHasShortsBadge(node, depth, inBadgeZone) {
-    if (!node || typeof node !== "object" || depth > 40) {
-      return false;
-    }
-    if (Array.isArray(node)) {
-      return node.some((entry) => subtreeHasShortsBadge(entry, depth + 1, inBadgeZone));
-    }
-    for (const [key, value] of Object.entries(node)) {
-      if (key === "contents" || key === "items") {
-        continue;
-      }
-      const zone = inBadgeZone || keyMarksBadgeZone(key);
-      if (/shorts(?:badge|overlay)/i.test(key) || (zone && textIsShorts(value))) {
-        return true;
-      }
-      if (subtreeHasShortsBadge(value, depth + 1, zone)) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  function findReelId(node, depth) {
-    if (!node || typeof node !== "object" || depth > 40) {
-      return null;
-    }
-    if (isVideoId(node.reelWatchEndpoint?.videoId)) {
-      return node.reelWatchEndpoint.videoId;
-    }
-    const children = Array.isArray(node) ? node : Object.values(node);
-    for (const child of children) {
-      const found = findReelId(child, depth + 1);
-      if (found) {
-        return found;
-      }
-    }
-    return null;
-  }
-
-  function findShortsUrlId(node, depth) {
-    if (depth > 40) {
-      return null;
-    }
-    if (typeof node === "string") {
-      return SHORTS_URL_PATTERN.exec(node)?.[1] ?? null;
-    }
-    if (!node || typeof node !== "object") {
-      return null;
-    }
-    const children = Array.isArray(node) ? node : Object.values(node);
-    for (const child of children) {
-      const found = findShortsUrlId(child, depth + 1);
-      if (found) {
-        return found;
-      }
-    }
-    return null;
-  }
-
-  function findVideoId(node, depth) {
-    if (!node || typeof node !== "object" || depth > 40) {
-      return null;
-    }
-    if (Array.isArray(node)) {
-      for (const entry of node) {
-        const found = findVideoId(entry, depth + 1);
-        if (found) {
-          return found;
-        }
-      }
-      return null;
-    }
-    if (isVideoId(node.videoId)) {
-      return node.videoId;
-    }
-    for (const [key, value] of Object.entries(node)) {
-      if (key === "contents" || key === "items") {
-        continue;
-      }
-      const found = findVideoId(value, depth + 1);
-      if (found) {
-        return found;
-      }
-    }
-    return null;
-  }
-
-  function shortIdFromItem(item) {
-    if (!item || typeof item !== "object" || Array.isArray(item)) {
-      return null;
-    }
-    const reelId = findReelId(item, 0);
-    if (reelId) {
-      return reelId;
-    }
-    const urlId = findShortsUrlId(item, 0);
-    if (urlId) {
-      return urlId;
-    }
-    if (!subtreeHasShortsBadge(item, 0)) {
-      return null;
-    }
-    return findVideoId(item, 0);
-  }
-
-  function parseHistoryBrowse(payload) {
-    if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
-      return { recognized: false, videoIds: [], continuationToken: null };
-    }
-
-    const lists = [];
-    collectItemLists(payload, lists, 0);
-    const continuationToken = continuationFrom(payload);
-    const recognized = lists.length > 0 || continuationToken !== null;
-    const seen = new Set();
-    const videoIds = [];
-    for (const list of lists) {
-      for (const item of list) {
-        const id = shortIdFromItem(item);
-        if (id && !seen.has(id)) {
-          seen.add(id);
-          videoIds.push(id);
-        }
-      }
-    }
-    return { recognized, videoIds, continuationToken };
   }
 
   function nextPlaybackPercent(previousSample, currentTime, duration) {
@@ -231,6 +59,25 @@
       backfillComplete: false,
       lastRecentFetchAt: 0,
       syncLockUntil: 0,
+      historyVersion: 2,
+      coveredThroughDay: null,
+      historyExhausted: false,
+      historyIncomplete: false,
+      uncertainHeadAt: 0,
+      uncertainBackfillAt: 0,
+      uncertainRefreshAt: 0,
+      historyTarget: null,
+      boundaryHead: false,
+      backfillPreviousDay: null,
+      lastBatchAt: 0,
+      headSignature: [],
+      pendingHeadSignature: [],
+      refreshSignature: [],
+      refreshSinceDay: null,
+      lastHeadAttemptAt: 0,
+      refreshToken: null,
+      refreshPreviousDay: null,
+      refreshAnchor: null,
     };
   }
 
@@ -261,6 +108,25 @@
       ? value.continuationToken
       : null;
     record.backfillComplete = value.backfillComplete === true;
+    record.historyVersion = value.historyVersion === 2 ? 2 : 1;
+    record.coveredThroughDay = typeof value.coveredThroughDay === "string" ? value.coveredThroughDay : null;
+    record.historyExhausted = value.historyExhausted === true;
+    record.historyIncomplete = value.historyIncomplete === true;
+    for (const field of ["uncertainHeadAt", "uncertainBackfillAt", "uncertainRefreshAt"]) {
+      record[field] = Number.isFinite(value[field]) ? value[field] : 0;
+    }
+    record.historyTarget = [1, 3, 6, 12, "all"].includes(value.historyTarget) ? value.historyTarget : null;
+    record.boundaryHead = value.boundaryHead === true;
+    record.backfillPreviousDay = typeof value.backfillPreviousDay === "string" ? value.backfillPreviousDay : null;
+    record.lastBatchAt = Number.isFinite(value.lastBatchAt) ? value.lastBatchAt : 0;
+    for (const field of ["refreshToken", "refreshPreviousDay", "refreshSinceDay"]) {
+      record[field] = typeof value[field] === "string" && value[field] ? value[field] : null;
+    }
+    for (const field of ["headSignature", "pendingHeadSignature", "refreshSignature"]) {
+      record[field] = Array.isArray(value[field]) ? value[field].filter((row) =>
+        row && isVideoId(row.videoId) && typeof row.day === "string").slice(0, 5) : [];
+    }
+    record.lastHeadAttemptAt = Number.isFinite(value.lastHeadAttemptAt) ? value.lastHeadAttemptAt : 0;
     record.lastRecentFetchAt = Number.isFinite(value.lastRecentFetchAt) ? value.lastRecentFetchAt : 0;
     record.syncLockUntil = Number.isFinite(value.syncLockUntil) ? value.syncLockUntil : 0;
     return record;
@@ -282,39 +148,6 @@
     return Object.fromEntries(videoIds.map((id) => [id, 100]));
   }
 
-  function applyRecent(record, parsed, now) {
-    if (!parsed.recognized) {
-      return record;
-    }
-    const next = {
-      ...record,
-      percents: mergePercents(record.percents, historyPercents(parsed.videoIds)),
-      lastRecentFetchAt: now,
-    };
-    if (!record.continuationToken) {
-      next.continuationToken = parsed.continuationToken;
-      next.backfillComplete = parsed.continuationToken ? record.backfillComplete : true;
-    }
-    return next;
-  }
-
-  function applyBackfill(record, parsed) {
-    if (!parsed.recognized) {
-      return record;
-    }
-    const next = {
-      ...record,
-      percents: mergePercents(record.percents, historyPercents(parsed.videoIds)),
-    };
-    if (parsed.continuationToken) {
-      next.continuationToken = parsed.continuationToken;
-      return next;
-    }
-    next.continuationToken = null;
-    next.backfillComplete = true;
-    return next;
-  }
-
   async function loadRecord() {
     const stored = await chrome.storage.local.get(STORAGE_KEY);
     return normalizeRecord(stored[STORAGE_KEY]);
@@ -324,7 +157,11 @@
     "continuationToken",
     "backfillComplete",
     "lastRecentFetchAt",
-    "syncLockUntil",
+    "syncLockUntil", "historyVersion", "coveredThroughDay", "historyExhausted",
+    "backfillPreviousDay", "lastBatchAt", "refreshToken", "boundaryHead", "historyIncomplete", "historyTarget",
+    "uncertainHeadAt", "uncertainBackfillAt", "uncertainRefreshAt",
+    "refreshPreviousDay", "refreshSinceDay", "headSignature", "refreshSignature",
+    "pendingHeadSignature", "lastHeadAttemptAt",
   ];
 
   let saveChain = Promise.resolve();
@@ -400,127 +237,248 @@
     return headers;
   }
 
-  function clearContinuation(record, lockUntil) {
-    return saveRecord({ ...record, continuationToken: null, syncLockUntil: lockUntil }, SYNC_RECORD_FIELDS);
+  function localDay(timestamp) {
+    const date = new Date(timestamp);
+    const pad = (part) => String(part).padStart(2, "0");
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
   }
 
-  async function syncHistory({
-    apiKey,
-    clientVersion,
-    sessionIndex = "0",
-    delegatedSessionId,
-    reason,
-    fetchImpl = global.fetch,
-    now = Date.now(),
-    shouldContinue,
-    cookieSource = () => global.document.cookie,
-    origin = global.location?.origin,
-    clock = Date.now,
-    cryptoImpl = global.crypto,
-  }) {
-    // Without a SAPISID cookie the user is signed out and YouTube returns a page with no history.
-    const sapisid = findSapisid(cookieSource());
-    if (!sapisid) {
-      try {
-        return await loadRecord();
-      } catch (error) {
-        warnHistoryFailure(error);
-        return emptyRecord();
-      }
-    }
+  function headSignature(parsed) {
+    return (parsed.historyRows || []).filter((row) => row.day && isVideoId(row.videoId)).slice(0, 5);
+  }
 
-    let initial;
+  function overlaps(rows, signature) {
+    if (!signature.length) {
+      return false;
+    }
+    const needed = Math.min(signature.length, 2);
+    return rows.some((row, index) => signature.slice(0, needed).every((item, offset) =>
+      rows[index + offset]?.videoId === item.videoId && rows[index + offset]?.day === item.day));
+  }
+
+  async function syncHistoryCore({
+    apiKey, clientVersion, sessionIndex = "0", delegatedSessionId, reason,
+    fetchImpl = global.fetch, now = Date.now(), shouldContinue, isRangeCurrent,
+    cookieSource = () => global.document.cookie, origin = global.location?.origin,
+    clock = Date.now, cryptoImpl = global.crypto, historyMonths = 3,
+  }) {
+    const sapisid = findSapisid(cookieSource());
+    let record;
     try {
-      initial = await loadRecord();
+      record = await loadRecord();
     } catch (error) {
       warnHistoryFailure(error);
       return emptyRecord();
     }
-    if (initial.syncLockUntil > now) {
-      return initial;
+    if (!sapisid || record.syncLockUntil > now) {
+      return record;
     }
-
-    let record = { ...initial, percents: { ...initial.percents }, syncLockUntil: now + SYNC_LOCK_MS };
-    let lockUntil = record.syncLockUntil;
-    let locked = false;
-
+    if (record.historyVersion !== 2) {
+      // A legacy cursor does not carry its last dated section. Reseed from the head.
+      record.historyVersion = 2;
+      record.continuationToken = null;
+      record.backfillComplete = false;
+      record.lastRecentFetchAt = 0;
+    }
+    const parser = global.YAWTHistoryParser;
+    const months = [1, 3, 6, 12, "all"].includes(historyMonths) ? historyMonths : 3;
+    const cutoffDay = parser.cutoffDayForMonths(now, months);
+    if (!record.historyExhausted && record.backfillComplete &&
+        !(record.historyIncomplete && record.historyTarget === months) &&
+        (!record.coveredThroughDay || cutoffDay === null || cutoffDay < record.coveredThroughDay)) {
+      record.backfillComplete = false;
+      if (record.boundaryHead || !record.continuationToken) {
+        record.lastRecentFetchAt = 0;
+        record.boundaryHead = false;
+      }
+    }
+    const retryDue = (timestamp) => reason === "settings" || !timestamp || now - timestamp >= UNCERTAIN_RETRY_MS;
+    const headAttemptDue = (reason === "settings" || !record.lastHeadAttemptAt ||
+      now - record.lastHeadAttemptAt >= BATCH_COOLDOWN_MS) && retryDue(record.uncertainHeadAt);
+    const recentDue = headAttemptDue && (!record.lastRecentFetchAt ||
+      now - record.lastRecentFetchAt >= RECENT_FETCH_INTERVAL_MS ||
+      (reason === "leave" && now - record.lastRecentFetchAt >= LEAVE_FETCH_INTERVAL_MS) ||
+      Boolean(record.uncertainHeadAt));
+    const batchDue = reason === "settings" || !record.lastBatchAt || now - record.lastBatchAt >= BATCH_COOLDOWN_MS;
+    const continuationDue = record.refreshToken ? retryDue(record.uncertainRefreshAt) :
+      (!record.backfillComplete && record.continuationToken && retryDue(record.uncertainBackfillAt));
+    if (!recentDue && (!batchDue || !continuationDue || !retryDue(record.uncertainHeadAt))) {
+      return record;
+    }
     const stopped = () => typeof shouldContinue === "function" && !shouldContinue();
-
+    let lockUntil = now + SYNC_LOCK_MS;
+    let locked = false;
+    let pages = 0;
+    let uncertainHeadThisRun = false;
+    const staleRange = Symbol("stale history range");
     const fetchPage = async (extra) => {
-      if (stopped()) {
-        return null;
-      }
-      const nextLock = Date.now() + SYNC_LOCK_MS;
-      record = await saveRecord({ ...record, syncLockUntil: nextLock }, SYNC_RECORD_FIELDS);
-      lockUntil = record.syncLockUntil;
+      lockUntil = Date.now() + SYNC_LOCK_MS;
+      record = await saveRecord({ ...record, syncLockUntil: lockUntil }, SYNC_RECORD_FIELDS);
+      const localDate = new Date(now);
       const response = await fetchImpl("/youtubei/v1/browse?key=" + encodeURIComponent(apiKey), {
-        method: "POST",
-        credentials: "same-origin",
-        headers: await buildHistoryHeaders({
-          sapisid,
-          origin,
-          timestamp: Math.floor(clock() / 1000),
-          cryptoImpl,
-          sessionIndex,
-          delegatedSessionId,
-        }),
-        body: JSON.stringify({
-          context: { client: { clientName: "WEB", clientVersion } },
-          ...extra,
-        }),
+        method: "POST", credentials: "same-origin",
+        headers: await buildHistoryHeaders({ sapisid, origin, timestamp: Math.floor(clock() / 1000),
+          cryptoImpl, sessionIndex, delegatedSessionId }),
+        body: JSON.stringify({ context: { client: { clientName: "WEB", clientVersion,
+          hl: "en", gl: "US", timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+          utcOffsetMinutes: -localDate.getTimezoneOffset() } }, ...extra }),
       });
-      if (!response.ok) {
-        const failure = new Error("Watch History request failed.");
-        failure.status = response.status;
-        throw failure;
+      if (typeof isRangeCurrent === "function" && !isRangeCurrent()) {
+        throw staleRange;
       }
-      return response.json();
+      if (!response.ok) {
+        const error = new Error("Watch History request failed.");
+        error.status = response.status;
+        throw error;
+      }
+      const payload = await response.json();
+      if (typeof isRangeCurrent === "function" && !isRangeCurrent()) {
+        throw staleRange;
+      }
+      return payload;
     };
-
+    const parse = (payload, previousDay, limit = cutoffDay) =>
+      parser.parseHistoryBrowse(payload, { now, cutoffDay: limit, previousDay });
+    const merge = (parsed) => {
+      record.percents = mergePercents(record.percents, historyPercents(parsed.videoIds));
+    };
     try {
-      record = await saveRecord(record, SYNC_RECORD_FIELDS);
+      record = await saveRecord({ ...record, syncLockUntil: lockUntil }, SYNC_RECORD_FIELDS);
       locked = true;
-
-      const recentDue = record.lastRecentFetchAt === 0 ||
-        now - record.lastRecentFetchAt >= RECENT_FETCH_INTERVAL_MS;
-      const leaveDue = reason === "leave" && now - record.lastRecentFetchAt >= LEAVE_FETCH_INTERVAL_MS;
-      if ((recentDue || leaveDue) && !stopped()) {
-        const payload = await fetchPage({ browseId: "FEhistory" });
-        if (payload) {
-          const parsed = parseHistoryBrowse(payload);
-          record = { ...applyRecent(record, parsed, now), syncLockUntil: lockUntil };
+      if (recentDue && !record.refreshToken && !stopped()) {
+        record.lastHeadAttemptAt = now;
+        record = await saveRecord(record, SYNC_RECORD_FIELDS);
+        const parsed = parse(await fetchPage({ browseId: "FEhistory" }), null);
+        pages++;
+        if (parsed.recognized) {
+          merge(parsed);
+          if (parsed.unknownDates && cutoffDay !== null) {
+            record.historyIncomplete = true;
+            record.uncertainHeadAt = now;
+            uncertainHeadThisRun = true;
+            record = await saveRecord(record, SYNC_RECORD_FIELDS);
+          } else {
+            const repaired = Boolean(record.uncertainHeadAt);
+            record.uncertainHeadAt = 0;
+            if (repaired && !record.uncertainBackfillAt && !record.uncertainRefreshAt) record.historyIncomplete = false;
+            const signature = record.refreshSignature.length ? record.refreshSignature : record.headSignature;
+            const sinceDay = record.refreshSinceDay || (record.lastRecentFetchAt ? localDay(record.lastRecentFetchAt) : null);
+            const newSignature = headSignature(parsed);
+            const passedDay = sinceDay && parsed.oldestDay && parsed.oldestDay < sinceDay;
+            if (sinceDay && !overlaps(parsed.historyRows || [], signature) &&
+                parsed.continuationToken && !parsed.reachedCutoff && !passedDay) {
+              record.refreshToken = parsed.continuationToken;
+              record.refreshPreviousDay = parsed.lastDay;
+              record.refreshSignature = signature;
+              record.refreshSinceDay = sinceDay;
+              record.pendingHeadSignature = newSignature;
+            } else {
+              if (newSignature.length) record.headSignature = newSignature;
+              record.refreshSignature = [];
+              record.refreshSinceDay = null;
+              record.pendingHeadSignature = [];
+            }
+            record.lastRecentFetchAt = now;
+            if (!record.backfillComplete && !record.continuationToken && !record.historyExhausted) {
+              record.continuationToken = parsed.continuationToken;
+              record.backfillPreviousDay = parsed.lastDay;
+              if (parsed.reachedCutoff) {
+                record.backfillComplete = true;
+                record.coveredThroughDay = cutoffDay;
+                record.boundaryHead = true;
+                record.continuationToken = null;
+                record.backfillPreviousDay = null;
+              } else if (!parsed.continuationToken) {
+                record.historyExhausted = !record.historyIncomplete;
+                record.historyTarget = months;
+                record.backfillComplete = true;
+              }
+            }
+            record = await saveRecord(record, SYNC_RECORD_FIELDS);
+          }
+        }
+      }
+      if (batchDue && !uncertainHeadThisRun && retryDue(record.uncertainHeadAt) && !stopped()) {
+        record.lastBatchAt = now;
+        while (pages < HISTORY_PAGE_BUDGET && !stopped()) {
+          const refresh = Boolean(record.refreshToken);
+          const token = refresh ? record.refreshToken : (!record.backfillComplete && record.continuationToken);
+          if (!token) {
+            break;
+          }
+          const uncertaintyAt = refresh ? record.uncertainRefreshAt : record.uncertainBackfillAt;
+          if (!retryDue(uncertaintyAt)) {
+            break;
+          }
+          const previousDay = refresh ? record.refreshPreviousDay : record.backfillPreviousDay;
+          let parsed;
+          try { parsed = parse(await fetchPage({ continuation: token }), previousDay); }
+          catch (error) {
+            if (error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429) {
+              if (refresh) {
+                record.refreshToken = null;
+              } else {
+                record.continuationToken = null;
+              }
+              record.lastRecentFetchAt = 0;
+              record = await saveRecord(record, SYNC_RECORD_FIELDS);
+            }
+            throw error;
+          }
+          pages++;
+          if (!parsed.recognized) {
+            if (refresh) record.refreshToken = null;
+            else record.continuationToken = null;
+            record.lastRecentFetchAt = 0;
+            record = await saveRecord(record, SYNC_RECORD_FIELDS);
+            break;
+          }
+          merge(parsed);
+          if (parsed.unknownDates && cutoffDay !== null) {
+            record.historyIncomplete = true;
+            if (refresh) record.uncertainRefreshAt = now;
+            else record.uncertainBackfillAt = now;
+            record = await saveRecord(record, SYNC_RECORD_FIELDS);
+            break;
+          }
+          const repaired = Boolean(refresh ? record.uncertainRefreshAt : record.uncertainBackfillAt);
+          if (refresh) record.uncertainRefreshAt = 0;
+          else record.uncertainBackfillAt = 0;
+          if (repaired && !record.uncertainHeadAt && !record.uncertainBackfillAt && !record.uncertainRefreshAt) {
+            record.historyIncomplete = false;
+          }
+          if (refresh) {
+            const found = overlaps(parsed.historyRows || [], record.refreshSignature);
+            const passedDay = record.refreshSinceDay && parsed.oldestDay && parsed.oldestDay < record.refreshSinceDay;
+            record.refreshToken = found || parsed.reachedCutoff || passedDay ? null : parsed.continuationToken;
+            record.refreshPreviousDay = parsed.lastDay;
+            if (!record.refreshToken) {
+              if (record.pendingHeadSignature.length) record.headSignature = record.pendingHeadSignature;
+              record.pendingHeadSignature = [];
+              record.refreshSignature = [];
+              record.refreshSinceDay = null;
+            }
+          } else if (parsed.reachedCutoff) {
+            // Preserve the input cursor to revisit the boundary page if coverage widens.
+            record.backfillComplete = true;
+            record.coveredThroughDay = cutoffDay;
+          } else {
+            record.continuationToken = parsed.continuationToken;
+            record.backfillPreviousDay = parsed.lastDay;
+            if (!parsed.continuationToken) {
+              record.historyExhausted = !record.historyIncomplete;
+              record.historyTarget = months;
+              record.backfillComplete = true;
+            }
+          }
           record = await saveRecord(record, SYNC_RECORD_FIELDS);
         }
-      }
-
-      let pages = 0;
-      while (!record.backfillComplete && record.continuationToken && pages < HISTORY_PAGE_BUDGET && !stopped()) {
-        // A stored token can expire or belong to another account. A 4xx or an unrecognized
-        // page means it will never work, so drop it and let the next recent fetch reseed it.
-        let payload;
-        try {
-          payload = await fetchPage({ continuation: record.continuationToken });
-        } catch (error) {
-          // 408 and 429 are temporary, so they keep the token like a 5xx.
-          if (error.status >= 400 && error.status <= 499 && error.status !== 408 && error.status !== 429) {
-            record = await clearContinuation(record, lockUntil);
-          }
-          throw error;
-        }
-        if (!payload) {
-          break;
-        }
-        const parsed = parseHistoryBrowse(payload);
-        if (!parsed.recognized) {
-          record = await clearContinuation(record, lockUntil);
-          break;
-        }
-        record = { ...applyBackfill(record, parsed), syncLockUntil: lockUntil };
         record = await saveRecord(record, SYNC_RECORD_FIELDS);
-        pages += 1;
       }
     } catch (error) {
-      warnHistoryFailure(error);
+      if (error !== staleRange) {
+        warnHistoryFailure(error);
+      }
     } finally {
       if (locked) {
         try {
@@ -533,13 +491,21 @@
         }
       }
     }
-
     try {
       return await loadRecord();
     } catch (error) {
       warnHistoryFailure(error);
       return emptyRecord();
     }
+  }
+
+  async function syncHistory(options) {
+    const locks = global.navigator?.locks;
+    if (locks?.request) {
+      return locks.request("yawt-watch-history-sync", { ifAvailable: true },
+        (lock) => lock ? syncHistoryCore(options) : loadRecord());
+    }
+    return syncHistoryCore(options);
   }
 
   global.YAWTWatchedShorts = {
@@ -549,7 +515,7 @@
     LEAVE_FETCH_INTERVAL_MS,
     SYNC_LOCK_MS,
     PLAYBACK_WRITE_INTERVAL_MS,
-    parseHistoryBrowse,
+    parseHistoryBrowse: (...args) => global.YAWTHistoryParser.parseHistoryBrowse(...args),
     nextPlaybackPercent,
     shouldWritePlayback,
     emptyRecord,

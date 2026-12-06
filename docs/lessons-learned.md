@@ -1,5 +1,11 @@
 # Lessons learned
 
+## Test history upgrades from the state a previous release saved
+
+Version 1.0.6 could save a link to the next history page while retaining an earlier flag that the scan was complete. The sync loop obeyed the flag and skipped the link. Both channel tabs used the same local list, so changing the card selector would have missed the cause.
+
+When changing the crawl, test an upgrade with both fields present. Verify that it imports an older Short on a continuation page, preserves existing playback progress, and hides the imported Short on the reported channel tab. Count history requests on the next open and the next scheduled refresh to catch repeated scans.
+
 ## Test the channel tab and URL that failed
 
 Version 1.0.2 covered channel Videos URLs. It still reported the channel Home page as unsupported because the route classifier required a /videos suffix. The channel Home shelf already used a watched-progress bar the extension understood.

@@ -32,6 +32,7 @@
     "ytd-grid-video-renderer",
     "ytd-reel-item-renderer",
     "yt-lockup-view-model",
+    "ytm-shorts-lockup-view-model-v2",
     "ytm-shorts-lockup-view-model",
     "yt-shorts-lockup-view-model",
   ].join(", ");
@@ -80,6 +81,8 @@
   let activeShortsMetadataFetchCount = 0;
   let cachedInnertubeClientConfig = null;
   let historySyncStarted = false;
+  let historySyncRunning = false;
+  let historyRangeSyncPending = false;
   const shortsMetadataCache = new Map();
   const shortsSubheadDecorations = new WeakMap();
   const pendingShortsMetadataVideoIds = new Set();
@@ -1124,19 +1127,33 @@
     if (!activeSettings.enabledGlobally) {
       return;
     }
+    if (historySyncRunning) {
+      if (reason === "settings") historyRangeSyncPending = true;
+      return;
+    }
     const config = getInnertubeClientConfig();
     if (!config) {
       return;
     }
+    const historyMonths = activeSettings.historyMonths;
+    historySyncRunning = true;
     global.YAWTWatchedShorts.syncHistory({
       apiKey: config.apiKey,
       clientVersion: config.clientVersion,
       sessionIndex: config.sessionIndex,
       delegatedSessionId: config.delegatedSessionId,
       reason,
-      shouldContinue: () => activeSettings.enabledGlobally,
+      historyMonths,
+      isRangeCurrent: () => activeSettings.historyMonths === historyMonths,
+      shouldContinue: () => activeSettings.enabledGlobally && activeSettings.historyMonths === historyMonths,
     }).catch((error) => {
       console.warn("Stop YouTube Reruns could not read Watch History.", error);
+    }).finally(() => {
+      historySyncRunning = false;
+      if (historyRangeSyncPending) {
+        historyRangeSyncPending = false;
+        startWatchedShortsSync("settings");
+      }
     });
   }
 
@@ -1224,8 +1241,11 @@
     attachNavigationListeners();
     attachMutationObserver();
     attachMessageListener();
-    subscribeToSettingsChanges(async () => {
+    subscribeToSettingsChanges(async (_settings, changes) => {
       activeSettings = await readSettings();
+      if (changes.historyMonths && changes.historyMonths.oldValue !== changes.historyMonths.newValue && historySyncStarted) {
+        startWatchedShortsSync("settings");
+      }
       scheduleScan();
     });
     try {

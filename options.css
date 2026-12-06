@@ -114,3 +114,137 @@ h1 {
   height: 20px;
   accent-color: #ff6a3d;
 }
+
+.history-setting {
+  margin-top: 20px;
+  padding-top: 14px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.history-setting-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  column-gap: 16px;
+  row-gap: 8px;
+}
+
+.history-setting-row select {
+  color: inherit;
+  background: #292524;
+  border: 1px solid #82766e;
+  border-radius: 8px;
+  min-height: 36px;
+  inline-size: 180px;
+  max-inline-size: 100%;
+  padding-inline: 10px;
+  font: inherit;
+  font-size: 14px;
+}
+
+.history-setting-row select:focus-visible,
+.history-info-button:focus-visible {
+  outline: 2px solid #ffb97c;
+  outline-offset: 2px;
+}
+
+.history-setting-copy {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-inline-size: 100%;
+}
+
+.history-info-button {
+  flex: 0 0 28px;
+  display: grid;
+  place-items: center;
+  inline-size: 28px;
+  block-size: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: #d7cbc1;
+  cursor: pointer;
+}
+
+.history-info-button:hover,
+.history-info-button[aria-expanded="true"] {
+  color: #ffb97c;
+}
+
+.history-detail {
+  position: absolute;
+  z-index: 1;
+  inset-block-end: calc(100% + 6px);
+  inset-inline-end: 0;
+  inline-size: min(248px, 100%);
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid #82766e;
+  border-radius: 8px;
+  background: #292524;
+  color: #f7f3ee;
+  font-size: 14px;
+  line-height: 1.4;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+}
+
+.history-detail::before {
+  position: absolute;
+  inset: auto 0 -7px;
+  block-size: 7px;
+  content: "";
+}
+
+.history-detail[data-placement="below"] {
+  inset-block: calc(100% + 6px) auto;
+}
+
+.history-detail[data-placement="below"]::before {
+  inset: -7px 0 auto;
+}
+
+@supports (appearance: base-select) {
+  .history-setting-row select,
+  .history-setting-row ::picker(select) {
+    appearance: base-select;
+  }
+
+  .history-setting-row select {
+    align-items: center;
+  }
+
+  .history-setting-row select::picker-icon {
+    color: #ffb97c;
+  }
+
+  .history-setting-row ::picker(select) {
+    background: #292524;
+    border: 1px solid #82766e;
+    border-radius: 8px;
+    color: #f7f3ee;
+    margin-block: 4px;
+    padding: 4px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+  }
+
+  .history-setting-row option {
+    min-height: 34px;
+    border-radius: 4px;
+    padding-inline: 6px;
+    font-size: 14px;
+  }
+
+  .history-setting-row option:hover,
+  .history-setting-row option:focus-visible {
+    background: #453b35;
+  }
+}
+
+#enabledOnChannelVideos {
+  flex-shrink: 0;
+}

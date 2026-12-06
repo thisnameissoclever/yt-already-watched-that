@@ -25,6 +25,7 @@ let metadataRequests = [];
 let browseRequests = [];
 let browseHeaders = [];
 let browseQueue = [];
+let browseGate = null;
 const pageErrors = [];
 
 function card(tag, id, format = "lockup", percent = 90, attributes = "") {
@@ -168,6 +169,12 @@ before(async () => {
       browseRequests.push(request.postDataJSON());
       browseHeaders.push(request.headers());
       const next = browseQueue.shift();
+      if (browseGate) {
+        const gate = browseGate;
+        browseGate = null;
+        gate.started();
+        await gate.wait;
+      }
       if (!next) {
         await route.abort("failed");
         return;
@@ -628,7 +635,9 @@ test("history sync stores browse Shorts and a failed page keeps them", async () 
   browseQueue = [
     {
       body: {
-        contents: [
+        contents: [{ itemSectionRenderer: {
+          header: { itemSectionHeaderRenderer: { title: { simpleText: "Today" } } },
+          contents: [
           {
             videoRenderer: {
               videoId: "ReelShort11",
@@ -643,10 +652,9 @@ test("history sync stores browse Shorts and a failed page keeps them", async () 
               },
             },
           },
-        ],
-        continuationItemRenderer: {
+        ] } }, { continuationItemRenderer: {
           continuationEndpoint: { continuationCommand: { token: "page-2" } },
-        },
+        } }],
       },
     },
     { status: 500, body: { error: true } },
@@ -683,6 +691,126 @@ test("history sync stores browse Shorts and a failed page keeps them", async () 
     browseQueue = [];
     await browser.clearCookies({ name: "SAPISID" });
     await setSettings({ enabledGlobally: true, showShortsPublishDates: true });
+    await options.evaluate(() => chrome.storage.local.remove("watchedShorts"));
+  }
+});
+
+
+test("history range settings persist and the info control supports keyboard dismissal", async () => {
+  await options.reload();
+  const selector = options.locator("#shortsHistoryRange");
+  const info = options.getByRole("button", { name: "About shortening the history range" });
+  const detail = options.locator("#shortsRangeDetail");
+  try {
+    await selector.selectOption("6");
+    await options.waitForFunction(async () => (await chrome.storage.sync.get("historyMonths")).historyMonths === 6);
+    await options.reload();
+    assert.equal(await selector.inputValue(), "6");
+    await options.locator("#enabledGlobally").uncheck();
+    await options.waitForFunction(async () => (await chrome.storage.sync.get("enabledGlobally")).enabledGlobally === false);
+    assert.equal((await options.evaluate(() => chrome.storage.sync.get("historyMonths"))).historyMonths, 6);
+    await options.locator("#enabledGlobally").check();
+    await options.waitForFunction(async () => (await chrome.storage.sync.get("enabledGlobally")).enabledGlobally === true);
+    await selector.focus();
+    await options.keyboard.press("Shift+Tab");
+    assert.equal(await info.evaluate((element) => document.activeElement === element), true);
+    assert.equal(await detail.isVisible(), true);
+    await options.keyboard.press("Escape");
+    assert.equal(await detail.isVisible(), false);
+    await selector.selectOption("all");
+    await options.waitForFunction(async () => (await chrome.storage.sync.get("historyMonths")).historyMonths === "all");
+    await options.reload();
+    assert.equal(await selector.inputValue(), "all");
+  } finally {
+    await selector.selectOption("3");
+    await options.waitForFunction(async () => (await chrome.storage.sync.get("historyMonths")).historyMonths === 3);
+  }
+});
+
+test("channel Shorts respect dated history across continuation pages", async () => {
+  const entry = (id) => ({ videoRenderer: { videoId: id,
+    navigationEndpoint: { reelWatchEndpoint: { videoId: id } } } });
+  const section = (title, entries) => ({ itemSectionRenderer: {
+    header: { itemSectionHeaderRenderer: { title: { simpleText: title } } }, contents: entries,
+  } });
+  const older = new Date();
+  older.setMonth(older.getMonth() - 5);
+  const oldTitle = older.toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" });
+  const token = (value) => ({ continuationItemRenderer: {
+    continuationEndpoint: { continuationCommand: { token: value } },
+  } });
+  browseRequests = [];
+  browseQueue = [
+    { body: { contents: [section("Today", [entry("RecentShort")]), token("dated-page-2")] } },
+    { body: { onResponseReceivedActions: [{ appendContinuationItemsAction: { continuationItems: [
+      section(oldTitle, [entry("OlderShort1")]), token("dated-page-3"),
+    ] } }] } },
+  ];
+  await options.evaluate(() => chrome.storage.local.remove("watchedShorts"));
+  await setSettings({ enabledGlobally: true, enabledOnChannelVideos: true, showShortsPublishDates: false, historyMonths: 3 });
+  await browser.addCookies([{ name: "SAPISID", value: "fixture-sapisid", url: origin }]);
+  try {
+    const wrapper = (id) => '<ytd-rich-item-renderer id="card_' + id + '">' +
+      '<ytm-shorts-lockup-view-model-v2><ytm-shorts-lockup-view-model><a href="/shorts/' + id + '">Short</a>' +
+      '</ytm-shorts-lockup-view-model></ytm-shorts-lockup-view-model-v2></ytd-rich-item-renderer>';
+    await openYouTube("/@albertatech/shorts", '<script>window.fixture={"INNERTUBE_API_KEY":"fixture",' +
+      '"INNERTUBE_CLIENT_VERSION":"fixture"};</script>' + wrapper("RecentShort") + wrapper("OlderShort1"));
+    await expectHidden("card_RecentShort", true);
+    await expectHidden("card_OlderShort1", false);
+    assert.equal(browseRequests.length, 2);
+    assert.equal(browseRequests[0].browseId, "FEhistory");
+    assert.equal(browseRequests[1].continuation, "dated-page-2");
+  } finally {
+    browseQueue = [];
+    await browser.clearCookies({ name: "SAPISID" });
+    await setSettings({ showShortsPublishDates: true, historyMonths: 3 });
+    await options.evaluate(() => chrome.storage.local.remove("watchedShorts"));
+  }
+});
+
+test("changing the range during a history request applies the latest range and reopening stays quiet", async () => {
+  const older = new Date();
+  older.setMonth(older.getMonth() - 5);
+  const date = older.toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" });
+  const historyPage = { contents: [{ itemSectionRenderer: {
+    header: { itemSectionHeaderRenderer: { title: { simpleText: date } } },
+    contents: [{ videoRenderer: { videoId: "OlderShort1",
+      navigationEndpoint: { reelWatchEndpoint: { videoId: "OlderShort1" } } } }],
+  } }] };
+  let release;
+  let requestStarted;
+  const started = new Promise((resolve) => { requestStarted = resolve; });
+  const wait = new Promise((resolve) => { release = resolve; });
+  browseGate = { started: requestStarted, wait };
+  browseRequests = [];
+  browseQueue = [{ body: historyPage }, { body: historyPage }];
+  await options.evaluate(() => chrome.storage.local.remove("watchedShorts"));
+  await setSettings({ enabledGlobally: true, enabledOnChannelVideos: true, showShortsPublishDates: false, historyMonths: 3 });
+  await browser.addCookies([{ name: "SAPISID", value: "fixture-sapisid", url: origin }]);
+  try {
+    await openYouTube("/@albertatech/shorts", '<script>window.fixture={"INNERTUBE_API_KEY":"fixture",' +
+      '"INNERTUBE_CLIENT_VERSION":"fixture"};</script>' + short("OlderShort1"));
+    await started;
+    await setSettings({ historyMonths: 6 });
+    await youtube.waitForTimeout(200);
+    release();
+    await expectHidden("OlderShort1", true);
+    await options.waitForFunction(async () => {
+      const { watchedShorts } = await chrome.storage.local.get("watchedShorts");
+      return watchedShorts?.syncLockUntil === 0 && watchedShorts?.historyExhausted === true;
+    });
+    assert.equal(browseRequests.length, 2);
+    await openYouTube("/@albertatech/shorts", '<script>window.fixture={"INNERTUBE_API_KEY":"fixture",' +
+      '"INNERTUBE_CLIENT_VERSION":"fixture"};</script>' + short("OlderShort1"));
+    await expectHidden("OlderShort1", true);
+    await youtube.waitForTimeout(300);
+    assert.equal(browseRequests.length, 2);
+  } finally {
+    release();
+    browseGate = null;
+    browseQueue = [];
+    await browser.clearCookies({ name: "SAPISID" });
+    await setSettings({ showShortsPublishDates: true, historyMonths: 3 });
     await options.evaluate(() => chrome.storage.local.remove("watchedShorts"));
   }
 });
