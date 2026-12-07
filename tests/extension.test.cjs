@@ -265,6 +265,118 @@ test("channel Videos supports handle and legacy URL forms", async () => {
   await setSettings({ enabledOnChannelVideos: true });
 });
 
+test("channel Videos scrolling classifies new cards without rewriting unchanged cards", async () => {
+  await setSettings({ thresholdPercent: 70, enabledOnChannelVideos: true });
+  const oldCards = Array.from({ length: 12 }, (_, index) =>
+    card("ytd-grid-video-renderer", "old_" + index, "legacy", 90)).join("");
+  await openYouTube("/@fixture/videos", '<div id="uploads">' + oldCards + '</div>');
+  await youtube.locator('#old_11[data-yawt-hidden="true"]').waitFor({ state: "attached" });
+
+  await youtube.evaluate(() => {
+    window.oldCardMutations = [];
+    const oldCards = new Set(document.querySelectorAll('[id^="old_"]'));
+    window.oldCardObserver = new MutationObserver((mutations) => {
+      for (const mutation of mutations) {
+        if (oldCards.has(mutation.target) && mutation.attributeName.startsWith("data-yawt-")) {
+          window.oldCardMutations.push(mutation.target.id + ":" + mutation.attributeName);
+        }
+      }
+    });
+    window.oldCardObserver.observe(document.querySelector("#uploads"), {
+      attributes: true, subtree: true,
+    });
+    window.dispatchEvent(new Event("scroll"));
+    const container = document.querySelector("#uploads");
+    for (let index = 0; index < 8; index++) {
+      const placeholder = document.createElement("ytd-grid-video-renderer");
+      placeholder.id = "new_" + index;
+      container.append(placeholder);
+    }
+    const sentinel = document.createElement("ytd-grid-video-renderer");
+    sentinel.id = "scroll_sentinel";
+    sentinel.innerHTML = '<a href="/watch?v=scroll_sentinel">Sentinel</a>';
+    container.append(sentinel);
+  });
+  // The sentinel establishes that the extension processed the scroll and append.
+  await youtube.locator('#scroll_sentinel[data-yawt-managed="true"]').waitFor();
+  assert.deepEqual(await youtube.evaluate(() => window.oldCardMutations), []);
+
+  await youtube.evaluate(() => {
+    for (let index = 0; index < 8; index++) {
+      const root = document.querySelector("#new_" + index);
+      root.innerHTML = '<a href="/watch?v=new_' + index + '">New title ' + index + '</a>' +
+        '<ytd-thumbnail-overlay-resume-playback-renderer><div id="progress" style="width: 10%"></div>' +
+        '</ytd-thumbnail-overlay-resume-playback-renderer>';
+    }
+  });
+  await youtube.locator('#new_7[data-yawt-managed="true"]').waitFor();
+  await youtube.evaluate(() => {
+    for (let index = 0; index < 7; index++) {
+      document.querySelector("#new_" + index + " #progress").style.width = "90%";
+    }
+  });
+  await expectHidden("new_6", true);
+  await expectHidden("new_7", false);
+  assert.equal(await youtube.locator("#new_7 a").textContent(), "New title 7");
+  for (let index = 0; index < 7; index++) await expectHidden("new_" + index, true);
+  assert.deepEqual(await youtube.evaluate(() => {
+    window.oldCardObserver.disconnect();
+    return window.oldCardMutations;
+  }), []);
+});
+
+test("channel Videos keeps the popup count correct when a hidden card moves and is recycled", async () => {
+  await setSettings({ thresholdPercent: 70, enabledOnChannelVideos: true });
+  await openYouTube("/@fixture/videos", '<div id="first">' +
+    card("ytd-grid-video-renderer", "moving", "legacy", 90) +
+    card("ytd-grid-video-renderer", "staying", "legacy", 90) +
+    '</div><div id="second"></div>');
+  await expectHidden("moving", true);
+  await expectHidden("staying", true);
+  const popup = await browser.newPage();
+  const expectPopupCount = async (text) => {
+    await youtube.bringToFront();
+    await popup.reload();
+    await popup.getByText(text, { exact: true }).waitFor();
+  };
+  try {
+    await popup.goto(extensionUrl + "/popup.html");
+    await expectPopupCount("2 watched videos hidden on this page.");
+
+    await youtube.evaluate(() => {
+      document.querySelector("#second").append(document.querySelector("#moving"));
+      const sentinel = document.createElement("ytd-grid-video-renderer");
+      sentinel.id = "move_sentinel";
+      sentinel.innerHTML = '<a href="/watch?v=move_sentinel">Sentinel</a>';
+      document.querySelector("#second").append(sentinel);
+    });
+    await youtube.locator('#move_sentinel[data-yawt-managed="true"]').waitFor();
+    await expectPopupCount("2 watched videos hidden on this page.");
+    await expectHidden("moving", true);
+
+    await youtube.evaluate(() => {
+      window.recycledCard = document.querySelector("#moving");
+      window.recycledCard.remove();
+    });
+    await expectPopupCount("1 watched video hidden on this page.");
+    await youtube.evaluate(() => {
+      window.recycledCard.querySelector("a").href = "/watch?v=recycled_upload";
+      window.recycledCard.querySelector("a").textContent = "Recycled unwatched upload";
+      window.recycledCard.querySelector("#progress").style.width = "10%";
+      document.querySelector("#second").append(window.recycledCard);
+    });
+    await expectHidden("moving", false);
+    assert.equal(await youtube.locator("#moving a").textContent(), "Recycled unwatched upload");
+    await expectPopupCount("1 watched video hidden on this page.");
+
+    await youtube.locator("#moving #progress").evaluate((bar) => { bar.style.width = "90%"; });
+    await expectHidden("moving", true);
+    await expectPopupCount("2 watched videos hidden on this page.");
+  } finally {
+    await popup.close();
+  }
+});
+
 test("channel Home filters the Popular videos shelf and reports it in the popup", async () => {
   await setSettings({ thresholdPercent: 20, enabledOnHome: false });
   const shelf = '<ytd-shelf-renderer><h2>Popular videos</h2>' +

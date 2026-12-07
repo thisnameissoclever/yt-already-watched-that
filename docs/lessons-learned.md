@@ -1,5 +1,11 @@
 # Lessons learned
 
+## Measure the work each infinite-scroll append triggers
+
+After 1.0.8, Tim reported that newly loaded channel videos appeared without titles and that his computer froze for several seconds. In an isolated Chromium grid, appending six batches of 150 regular video cards triggered about 38,000 selector calls, including startup. The fixture confirmed repeated scans and writes on unchanged cards. It did not reproduce the freeze.
+
+When changing feed filtering, append new cards to a populated grid, then hydrate their titles and progress markers. Check that earlier cards receive no new attribute writes, newly watched cards hide, and unwatched titles stay visible. Track selector calls per append separately from elapsed time and test the reported page when possible. Synthetic selector counts alone cannot establish the cause of a desktop freeze.
+
 ## Include empty day sections in Watch History fixtures
 
 A signed-in history response included an item section without a list of videos. Version 1.0.7 treated the section as an unreadable history entry and paused at that page. YouTube also returned an empty October 13 section at the end of one page and October 21 at the start of the next. Using the preceding heading to infer the year put those October 21 watches in the previous year.
