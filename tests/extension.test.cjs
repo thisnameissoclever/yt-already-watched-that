@@ -333,48 +333,44 @@ test("channel Videos keeps the popup count correct when a hidden card moves and 
     '</div><div id="second"></div>');
   await expectHidden("moving", true);
   await expectHidden("staying", true);
-  const popup = await browser.newPage();
-  const expectPopupCount = async (text) => {
-    await youtube.bringToFront();
-    await popup.reload();
-    await popup.getByText(text, { exact: true }).waitFor();
+  const expectPopupCount = async (count) => {
+    const status = await options.evaluate(async (url) => {
+      const [tab] = await chrome.tabs.query({ url });
+      return chrome.tabs.sendMessage(tab.id, { type: "yawt:getPageStatus" });
+    }, youtube.url());
+    assert.equal(status.hiddenCount, count);
   };
-  try {
-    await popup.goto(extensionUrl + "/popup.html");
-    await expectPopupCount("2 watched videos hidden on this page.");
+  await expectPopupCount(2);
 
-    await youtube.evaluate(() => {
-      document.querySelector("#second").append(document.querySelector("#moving"));
-      const sentinel = document.createElement("ytd-grid-video-renderer");
-      sentinel.id = "move_sentinel";
-      sentinel.innerHTML = '<a href="/watch?v=move_sentinel">Sentinel</a>';
-      document.querySelector("#second").append(sentinel);
-    });
-    await youtube.locator('#move_sentinel[data-yawt-managed="true"]').waitFor();
-    await expectPopupCount("2 watched videos hidden on this page.");
-    await expectHidden("moving", true);
+  await youtube.evaluate(() => {
+    document.querySelector("#second").append(document.querySelector("#moving"));
+    const sentinel = document.createElement("ytd-grid-video-renderer");
+    sentinel.id = "move_sentinel";
+    sentinel.innerHTML = '<a href="/watch?v=move_sentinel">Sentinel</a>';
+    document.querySelector("#second").append(sentinel);
+  });
+  await youtube.locator('#move_sentinel[data-yawt-managed="true"]').waitFor();
+  await expectPopupCount(2);
+  await expectHidden("moving", true);
 
-    await youtube.evaluate(() => {
-      window.recycledCard = document.querySelector("#moving");
-      window.recycledCard.remove();
-    });
-    await expectPopupCount("1 watched video hidden on this page.");
-    await youtube.evaluate(() => {
-      window.recycledCard.querySelector("a").href = "/watch?v=recycled_upload";
-      window.recycledCard.querySelector("a").textContent = "Recycled unwatched upload";
-      window.recycledCard.querySelector("#progress").style.width = "10%";
-      document.querySelector("#second").append(window.recycledCard);
-    });
-    await expectHidden("moving", false);
-    assert.equal(await youtube.locator("#moving a").textContent(), "Recycled unwatched upload");
-    await expectPopupCount("1 watched video hidden on this page.");
+  await youtube.evaluate(() => {
+    window.recycledCard = document.querySelector("#moving");
+    window.recycledCard.remove();
+  });
+  await expectPopupCount(1);
+  await youtube.evaluate(() => {
+    window.recycledCard.querySelector("a").href = "/watch?v=recycled_upload";
+    window.recycledCard.querySelector("a").textContent = "Recycled unwatched upload";
+    window.recycledCard.querySelector("#progress").style.width = "10%";
+    document.querySelector("#second").append(window.recycledCard);
+  });
+  await expectHidden("moving", false);
+  assert.equal(await youtube.locator("#moving a").textContent(), "Recycled unwatched upload");
+  await expectPopupCount(1);
 
-    await youtube.locator("#moving #progress").evaluate((bar) => { bar.style.width = "90%"; });
-    await expectHidden("moving", true);
-    await expectPopupCount("2 watched videos hidden on this page.");
-  } finally {
-    await popup.close();
-  }
+  await youtube.locator("#moving #progress").evaluate((bar) => { bar.style.width = "90%"; });
+  await expectHidden("moving", true);
+  await expectPopupCount(2);
 });
 
 test("channel Home filters the Popular videos shelf and reports it in the popup", async () => {
