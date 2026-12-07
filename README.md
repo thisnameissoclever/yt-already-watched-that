@@ -65,6 +65,8 @@ The extension looks for YouTube's watched-progress marker inside each supported 
 
 If the watched segment width meets or exceeds your configured threshold, the extension hides the video card from the page layout. It checks again when YouTube updates the progress bar or reuses the card.
 
+When YouTube loads more videos as you scroll, the extension checks the new and changed cards in short batches. Changing a filtering setting also updates cards already loaded on the page.
+
 The extension reads Shorts metadata from YouTube's player response and Short pages. It caches the results in memory while the browser tab is open. A Short can show a publish age like `2 days ago` and a duration badge like `0:42`. If YouTube supplies a creator name without a channel address, the name appears as plain text. The dedicated Shorts tab identifies the creator in the page heading.
 
 Shorts are not selected from those bars. The Watched Shorts section describes the history and playback records used for them.

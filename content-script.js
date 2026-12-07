@@ -74,9 +74,28 @@
   let playbackVideoId = null;
   let lastPlaybackWriteAt = 0;
   let scanTimerId = null;
+  const candidateRoots = new Set();
+  const hiddenRoots = new Set();
+  const shortsRoots = new Set();
+  const ownTextNodes = new WeakSet();
+  const dirtyRoots = new Set();
+  const discoveryQueue = [];
+  let refreshIterator = null;
+  let shortsRefreshIterator = null;
+  const metadataRoots = new Set();
+  const visibleShortsRoots = new Set();
+  const shortsRootsByVideoId = new Map();
+  let rootVideoIds = new WeakMap();
+  let shortsVisibilityObserver = null;
+  let syncCheckPending = false;
+  let mutationTurn = true;
+  let workTurn = 0;
+  const mutationBatches = [];
+  let shelfPending = false;
+  const SCAN_BUDGET_MS = 8;
+  const CANDIDATE_SELECTOR = ROOT_SELECTOR + ", " + SHORTS_ROOT_SELECTOR;
   let lastSeenUrl = global.location.href;
   let currentPageScope = getPageScope();
-  let currentHiddenCount = 0;
   let pageRevealActive = false;
   let activeShortsMetadataFetchCount = 0;
   let cachedInnertubeClientConfig = null;
@@ -159,8 +178,8 @@
   }
 
   function clearRootState(root) {
-    root.removeAttribute(HIDDEN_ATTRIBUTE);
-    root.removeAttribute(MANAGED_ATTRIBUTE);
+    if (root.hasAttribute(HIDDEN_ATTRIBUTE)) root.removeAttribute(HIDDEN_ATTRIBUTE);
+    if (root.hasAttribute(MANAGED_ATTRIBUTE)) root.removeAttribute(MANAGED_ATTRIBUTE);
   }
 
   function clearAllManagedState() {
@@ -206,31 +225,6 @@
     root.querySelectorAll(SHORTS_METADATA_ELEMENTS).forEach((element) => element.remove());
   }
 
-  function getCandidateRoots() {
-    return Array.from(document.querySelectorAll(ROOT_SELECTOR)).filter((root) => {
-      if (root.parentElement?.closest(ROOT_SELECTOR) || !root.querySelector(CONTENT_LINK_SELECTOR)) {
-        clearRootState(root);
-        return false;
-      }
-
-      return true;
-    });
-  }
-
-  function getShortsCandidateRoots() {
-    return Array.from(document.querySelectorAll(SHORTS_ROOT_SELECTOR)).filter((root) => {
-      if (root.parentElement?.closest(SHORTS_ROOT_SELECTOR)) {
-        return false;
-      }
-
-      if (!root.querySelector(SHORTS_LINK_SELECTOR)) {
-        return false;
-      }
-
-      return isElementVisibleInViewport(root);
-    });
-  }
-
   function isElementVisibleInViewport(element) {
     if (!element.isConnected || element.hasAttribute(HIDDEN_ATTRIBUTE)) {
       return false;
@@ -268,42 +262,47 @@
     }
   }
 
-  function syncShortsMetadata(settings, pageScope) {
-    if (!settings.showShortsPublishDates) {
-      clearAllShortsMetadataState();
-      return;
+  function indexShortsVideo(root, videoId) {
+    const oldId = rootVideoIds.get(root);
+    if (oldId === videoId) return;
+    if (oldId) {
+      const roots = shortsRootsByVideoId.get(oldId);
+      roots?.delete(root);
+      if (!roots?.size) shortsRootsByVideoId.delete(oldId);
     }
+    rootVideoIds.delete(root);
+    if (videoId) {
+      if (!shortsRootsByVideoId.has(videoId)) shortsRootsByVideoId.set(videoId, new Set());
+      shortsRootsByVideoId.get(videoId).add(root);
+      rootVideoIds.set(root, videoId);
+    }
+  }
 
-    ensureStyles();
-    syncChannelHomeShortsShelf();
+  function forgetShortsRoot(root) {
+    shortsVisibilityObserver?.unobserve(root);
+    shortsRoots.delete(root);
+    visibleShortsRoots.delete(root);
+    metadataRoots.delete(root);
+    indexShortsVideo(root, null);
+    if (root.hasAttribute(SHORTS_VIDEO_ID_ATTRIBUTE) || root.hasAttribute(SHORTS_METADATA_ATTRIBUTE)) {
+      removeShortsMetadata(root);
+    }
+  }
 
-    document.querySelectorAll(`[${SHORTS_VIDEO_ID_ATTRIBUTE}]`).forEach((root) => {
-      if (root.getAttribute(SHORTS_VIDEO_ID_ATTRIBUTE) !== getShortsVideoId(root)) {
-        removeShortsMetadata(root);
-      }
-    });
-
-    getShortsCandidateRoots().forEach((root) => {
-      const videoId = getShortsVideoId(root);
-      if (!videoId) {
-        removeShortsMetadata(root);
-        return;
-      }
-
-      if (root.getAttribute(SHORTS_VIDEO_ID_ATTRIBUTE) !== videoId) {
-        removeShortsMetadata(root);
-      }
-
+  function syncShortsMetadataRoot(root, pageScope) {
+    const videoId = getShortsVideoId(root);
+    indexShortsVideo(root, videoId);
+    const oldId = root.getAttribute(SHORTS_VIDEO_ID_ATTRIBUTE);
+    if (oldId && oldId !== videoId) removeShortsMetadata(root);
+    if (!videoId || !visibleShortsRoots.has(root) || !isElementVisibleInViewport(root)) return;
+    if (root.getAttribute(SHORTS_VIDEO_ID_ATTRIBUTE) !== videoId) {
       root.setAttribute(SHORTS_VIDEO_ID_ATTRIBUTE, videoId);
-      const cachedMetadata = shortsMetadataCache.get(videoId);
-
-      if (shortsMetadataCache.has(videoId)) {
-        renderShortsMetadata(root, cachedMetadata, pageScope);
-        return;
-      }
-
+    }
+    if (shortsMetadataCache.has(videoId)) {
+      renderShortsMetadata(root, shortsMetadataCache.get(videoId), pageScope);
+    } else {
       enqueueShortsMetadataFetch(videoId);
-    });
+    }
   }
 
   function removeShortsMetadata(root) {
@@ -322,7 +321,7 @@
     const publishedAgoText = formatShortsPublishedAgo(metadata.publishDate);
     const channelName = shouldRenderShortsChannelName(pageScope) ? metadata.channelName : null;
 
-    root.setAttribute(SHORTS_METADATA_ATTRIBUTE, "true");
+    if (root.getAttribute(SHORTS_METADATA_ATTRIBUTE) !== "true") root.setAttribute(SHORTS_METADATA_ATTRIBUTE, "true");
     renderShortsChannelName(root, channelName, metadata.channelUrl);
     renderShortsDuration(root, metadata.durationSeconds);
     renderShortsPublishedAgo(root, publishedAgoText);
@@ -537,6 +536,7 @@
         appliedTitle: null,
       };
       shortsSubheadDecorations.set(subhead, decoration);
+      ownTextNodes.add(decoration.suffix);
       subhead.setAttribute(SHORTS_AGE_ATTRIBUTE, "");
     } else if (currentTitle !== decoration.appliedTitle) {
       decoration.originalTitle = currentTitle;
@@ -592,6 +592,7 @@
         .finally(() => {
           activeShortsMetadataFetchCount -= 1;
           pendingShortsMetadataVideoIds.delete(videoId);
+          for (const root of shortsRootsByVideoId.get(videoId) ?? []) metadataRoots.add(root);
           scheduleScan();
           processShortsMetadataQueue();
         });
@@ -941,32 +942,23 @@
   }
 
   function applyVisibility(root, shouldHide) {
-    root.setAttribute(MANAGED_ATTRIBUTE, "true");
+    if (root.getAttribute(MANAGED_ATTRIBUTE) !== "true") root.setAttribute(MANAGED_ATTRIBUTE, "true");
 
     if (shouldHide) {
-      root.setAttribute(HIDDEN_ATTRIBUTE, "true");
+      if (root.getAttribute(HIDDEN_ATTRIBUTE) !== "true") root.setAttribute(HIDDEN_ATTRIBUTE, "true");
       return;
     }
 
-    root.removeAttribute(HIDDEN_ATTRIBUTE);
+    if (root.hasAttribute(HIDDEN_ATTRIBUTE)) root.removeAttribute(HIDDEN_ATTRIBUTE);
   }
 
   function getPageStatus() {
     return {
       supported: SUPPORTED_PAGE_SCOPES.has(currentPageScope),
-      hiddenCount: currentHiddenCount,
+      hiddenCount: Array.from(hiddenRoots).filter((root) => root.isConnected && root.hasAttribute(HIDDEN_ATTRIBUTE)).length,
       revealActive: pageRevealActive,
       pageScope: currentPageScope,
     };
-  }
-
-  function getShortsHideRoots() {
-    return Array.from(document.querySelectorAll(SHORTS_ROOT_SELECTOR)).filter((root) => {
-      if (root.parentElement?.closest(SHORTS_ROOT_SELECTOR)) {
-        return false;
-      }
-      return Boolean(root.querySelector(SHORTS_LINK_SELECTOR));
-    });
   }
 
   function shouldHideShort(root, settings) {
@@ -1055,72 +1047,150 @@
     scheduleScan();
   }
 
+  function enqueueDiscovery(root) {
+    if (root.nodeType !== Node.ELEMENT_NODE) return;
+    discoveryQueue.push({ root, walker: document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT), first: true });
+  }
+
+  function markAncestors(node) {
+    let element = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+    while (element) {
+      if (element.matches(CANDIDATE_SELECTOR)) dirtyRoots.add(element);
+      element = element.parentElement;
+    }
+  }
+
+  function processRoot(root) {
+    if (!root.isConnected) {
+      candidateRoots.delete(root);
+      forgetShortsRoot(root);
+      hiddenRoots.delete(root);
+      clearRootState(root);
+      return;
+    }
+    const regular = root.matches(ROOT_SELECTOR) && !root.parentElement?.closest(ROOT_SELECTOR) &&
+      Boolean(root.querySelector(CONTENT_LINK_SELECTOR));
+    const shorts = root.matches(SHORTS_ROOT_SELECTOR) && !root.parentElement?.closest(SHORTS_ROOT_SELECTOR) &&
+      Boolean(root.querySelector(SHORTS_LINK_SELECTOR));
+    if (!regular && !shorts) {
+      candidateRoots.delete(root);
+      forgetShortsRoot(root);
+      hiddenRoots.delete(root);
+      clearRootState(root);
+      return;
+    }
+    candidateRoots.add(root);
+    if (shorts && !shortsRoots.has(root)) {
+      shortsRoots.add(root);
+      shortsVisibilityObserver.observe(root);
+    } else if (!shorts && shortsRoots.has(root)) {
+      forgetShortsRoot(root);
+    }
+    const enabled = activeSettings.enabledGlobally && !pageRevealActive &&
+      SUPPORTED_PAGE_SCOPES.has(currentPageScope) && isFilteringEnabledForRoot(root, activeSettings, currentPageScope);
+    const hide = enabled && ((regular && shouldHideRoot(root, activeSettings)) ||
+      (shorts && shouldHideShort(root, activeSettings)));
+    if (enabled) applyVisibility(root, hide);
+    else clearRootState(root);
+    if (hide) hiddenRoots.add(root); else hiddenRoots.delete(root);
+    if (shorts && activeSettings.showShortsPublishDates) syncShortsMetadataRoot(root, currentPageScope);
+    else if (root.hasAttribute(SHORTS_VIDEO_ID_ATTRIBUTE)) removeShortsMetadata(root);
+  }
+
   function scanPage() {
     scanTimerId = null;
-    const pageScope = getPageScope();
-    currentPageScope = pageScope;
-
     if (global.location.href !== lastSeenUrl) {
-      const previousUrl = lastSeenUrl;
-      const leavingPlayer = Boolean(shortsPlayerVideoId(previousUrl));
+      const leavingPlayer = Boolean(shortsPlayerVideoId(lastSeenUrl));
       const enteringPlayer = Boolean(shortsPlayerVideoId(global.location.href));
       if (leavingPlayer) {
         flushPlayback();
         playbackSample = null;
         playbackVideoId = null;
-        if (!enteringPlayer) {
-          startWatchedShortsSync("leave");
-        }
+        if (!enteringPlayer) startWatchedShortsSync("leave");
       }
       lastSeenUrl = global.location.href;
       pageRevealActive = false;
-      currentHiddenCount = 0;
       clearAllManagedState();
       clearAllShortsMetadataState();
+      shortsVisibilityObserver.disconnect();
+      candidateRoots.clear();
+      shortsRoots.clear();
+      visibleShortsRoots.clear();
+      metadataRoots.clear();
+      shortsRootsByVideoId.clear();
+      rootVideoIds = new WeakMap();
+      hiddenRoots.clear();
+      dirtyRoots.clear();
+      discoveryQueue.length = 0;
+      mutationBatches.length = 0;
+      refreshIterator = null;
+      shortsRefreshIterator = null;
+      syncCheckPending = true;
+      enqueueDiscovery(document.documentElement);
+      shelfPending = true;
     }
-
-    if (!activeSettings.enabledGlobally || !SUPPORTED_PAGE_SCOPES.has(pageScope) || pageRevealActive) {
-      ensureStyles();
-      currentHiddenCount = 0;
-      clearAllManagedState();
-      syncShortsMetadata(activeSettings, pageScope);
-      ensureWatchedShortsSync();
-      return;
-    }
-
+    currentPageScope = getPageScope();
     ensureStyles();
-
-    const hiddenRoots = new Set();
-
-    getCandidateRoots().forEach((root) => {
-      if (!isFilteringEnabledForRoot(root, activeSettings, pageScope)) {
-        clearRootState(root);
-        return;
+    if (syncCheckPending) {
+      syncCheckPending = false;
+      ensureWatchedShortsSync();
+    }
+    const deadline = performance.now() + SCAN_BUDGET_MS;
+    if (shelfPending) {
+      shelfPending = false;
+      if (activeSettings.showShortsPublishDates) syncChannelHomeShortsShelf();
+    }
+    // Round-robin intake and work queues so a busy page cannot starve discovered cards.
+    while (performance.now() < deadline && (mutationBatches.length || discoveryQueue.length || dirtyRoots.size || refreshIterator || shortsRefreshIterator || metadataRoots.size)) {
+      if (mutationBatches.length && mutationTurn) {
+        processMutationBatch();
+        mutationTurn = false;
+        continue;
       }
-
-      const hideRoot = shouldHideRoot(root, activeSettings);
-      applyVisibility(root, hideRoot);
-      if (hideRoot) {
-        hiddenRoots.add(root);
+      mutationTurn = true;
+      let worked = false;
+      for (let attempts = 0; attempts < 5; attempts++) {
+        const turn = workTurn;
+        workTurn = (workTurn + 1) % 5;
+        if (turn === 0 && dirtyRoots.size) {
+          const root = dirtyRoots.values().next().value;
+          dirtyRoots.delete(root);
+          processRoot(root);
+        } else if (turn === 1 && refreshIterator) {
+          const next = refreshIterator.next();
+          if (next.done) refreshIterator = null; else processRoot(next.value);
+        } else if (turn === 2 && shortsRefreshIterator) {
+          const next = shortsRefreshIterator.next();
+          if (next.done) shortsRefreshIterator = null; else processRoot(next.value);
+        } else if (turn === 3 && discoveryQueue.length) {
+          const item = discoveryQueue[0];
+          const node = item.first ? item.root : item.walker.nextNode();
+          item.first = false;
+          if (!node) discoveryQueue.shift();
+          else if (node.matches(CANDIDATE_SELECTOR)) dirtyRoots.add(node);
+        } else if (turn === 4 && metadataRoots.size) {
+          const root = metadataRoots.values().next().value;
+          metadataRoots.delete(root);
+          if (root.isConnected && shortsRoots.has(root) && activeSettings.showShortsPublishDates) {
+            syncShortsMetadataRoot(root, currentPageScope);
+          }
+        } else {
+          continue;
+        }
+        worked = true;
+        break;
       }
-    });
+      if (!worked && mutationBatches.length) mutationTurn = true;
+    }
+    if (mutationBatches.length || discoveryQueue.length || dirtyRoots.size || refreshIterator || shortsRefreshIterator || metadataRoots.size || shelfPending || syncCheckPending) scheduleScan(0);
+  }
 
-    getShortsHideRoots().forEach((root) => {
-      if (!isFilteringEnabledForRoot(root, activeSettings, pageScope)) {
-        clearRootState(root);
-        return;
-      }
-
-      const hideRoot = shouldHideShort(root, activeSettings) || hiddenRoots.has(root);
-      applyVisibility(root, hideRoot);
-      if (hideRoot) {
-        hiddenRoots.add(root);
-      }
-    });
-
-    currentHiddenCount = hiddenRoots.size;
-    syncShortsMetadata(activeSettings, pageScope);
-    ensureWatchedShortsSync();
+  function refreshAll(discover = false) {
+    // Keep a broad refresh independent of a later Shorts-only storage update.
+    refreshIterator = candidateRoots.values();
+    if (discover) enqueueDiscovery(document.documentElement);
+    shelfPending = true;
+    scheduleScan();
   }
 
   function startWatchedShortsSync(reason) {
@@ -1171,51 +1241,63 @@
     }, global.YAWTWatchedShorts.RECENT_FETCH_INTERVAL_MS);
   }
 
-  function scheduleScan() {
-    if (scanTimerId === null) {
-      scanTimerId = global.setTimeout(scanPage, 100);
-    }
+  function scheduleScan(delay = 100) {
+    if (scanTimerId === null) scanTimerId = global.setTimeout(scanPage, delay);
   }
 
   function attachNavigationListeners() {
-    const navigationEvents = [
-      "yt-navigate-finish",
-      "yt-page-data-updated",
-      "popstate",
-      "hashchange",
-    ];
-
-    navigationEvents.forEach((eventName) => {
-      global.addEventListener(eventName, scheduleScan, { passive: true });
+    ["yt-navigate-finish", "yt-page-data-updated", "popstate", "hashchange"].forEach((eventName) => {
+      global.addEventListener(eventName, () => {
+        if (global.location.href !== lastSeenUrl) scheduleScan();
+      }, { passive: true });
     });
 
-    global.addEventListener("scroll", scheduleScan, { passive: true });
-    global.addEventListener("resize", scheduleScan, { passive: true });
-    document.addEventListener("click", scheduleScan, { passive: true });
+  }
+
+  function isOwnNode(node) {
+    if (ownTextNodes.has(node)) return true;
+    const element = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+    if (element?.closest(SHORTS_METADATA_ELEMENTS + ", ." + SHORTS_SHELF_LINK_CLASS)) return true;
+    const subhead = element?.closest(`[${SHORTS_AGE_ATTRIBUTE}]`);
+    return Boolean(subhead && shortsSubheadDecorations.get(subhead)?.suffix === node);
+  }
+
+  function processMutationBatch() {
+    const batch = mutationBatches[0];
+    const mutation = batch.records[batch.index];
+    if (!mutation) { mutationBatches.shift(); return; }
+    const { type, target, attributeName } = mutation;
+    if (isOwnNode(target)) { batch.index++; batch.nodeIndex = 0; return; }
+    if (type === "childList") {
+      const added = mutation.addedNodes;
+      const removed = mutation.removedNodes;
+      const index = batch.nodeIndex++;
+      const node = index < added.length ? added[index] : removed[index - added.length];
+      if (node) {
+        if (!isOwnNode(node)) {
+          if (!batch.marked) { markAncestors(target); batch.marked = true; }
+          enqueueDiscovery(node);
+          if (node.nodeName === "SCRIPT" || target.nodeName === "SCRIPT") syncCheckPending = true;
+          if (CHANNEL_HOME_PATH.test(global.location.pathname)) shelfPending = true;
+        }
+      } else { batch.index++; batch.nodeIndex = 0; batch.marked = false; }
+    } else {
+      if ((type === "characterData" && target.parentElement?.closest(`[${SHORTS_AGE_ATTRIBUTE}]`)) ||
+          (type === "attributes" && ((attributeName === "style" && target.matches(WATCHED_SEGMENT_SELECTOR)) ||
+            (attributeName === "href" && target.closest(CANDIDATE_SELECTOR)) ||
+            target.matches("ytd-playlist-panel-video-renderer")))) markAncestors(target);
+      batch.index++;
+      batch.nodeIndex = 0;
+    }
   }
 
   function attachMutationObserver() {
-    const observer = new MutationObserver((mutations) => {
-      for (const mutation of mutations) {
-        const { type, target, attributeName } = mutation;
-        if (type === "childList" ||
-            (type === "characterData" && target.parentElement?.closest(`[${SHORTS_AGE_ATTRIBUTE}]`)) ||
-            (type === "attributes" && (
-              (attributeName === "style" && target.matches(WATCHED_SEGMENT_SELECTOR)) ||
-              (attributeName === "href" && target.closest(SHORTS_ROOT_SELECTOR + ", " + ROOT_SELECTOR)) ||
-              target.matches("ytd-playlist-panel-video-renderer")
-            ))) {
-          scheduleScan();
-          return;
-        }
-      }
+    const observer = new MutationObserver((records) => {
+      mutationBatches.push({ records, index: 0, nodeIndex: 0 });
+      scheduleScan();
     });
-
     observer.observe(document.documentElement, {
-      childList: true,
-      subtree: true,
-      characterData: true,
-      attributes: true,
+      childList: true, subtree: true, characterData: true, attributes: true,
       attributeFilter: ["style", "href", "selected", "current", "aria-current"],
     });
   }
@@ -1229,7 +1311,7 @@
 
       if (message?.type === "yawt:revealCurrentPage") {
         pageRevealActive = true;
-        currentHiddenCount = 0;
+        hiddenRoots.clear();
         clearAllManagedState();
         sendResponse(getPageStatus());
       }
@@ -1238,6 +1320,20 @@
 
   async function start() {
     activeSettings = await readSettings();
+    shortsVisibilityObserver = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        const root = entry.target;
+        if (!shortsRoots.has(root)) continue;
+        if (entry.isIntersecting) {
+          visibleShortsRoots.add(root);
+          metadataRoots.add(root);
+        } else {
+          visibleShortsRoots.delete(root);
+          metadataRoots.delete(root);
+        }
+      }
+      if (metadataRoots.size) scheduleScan();
+    });
     attachNavigationListeners();
     attachMutationObserver();
     attachMessageListener();
@@ -1246,7 +1342,9 @@
       if (changes.historyMonths && changes.historyMonths.oldValue !== changes.historyMonths.newValue && historySyncStarted) {
         startWatchedShortsSync("settings");
       }
-      scheduleScan();
+      if (!activeSettings.showShortsPublishDates) clearAllShortsMetadataState();
+      syncCheckPending = true;
+      refreshAll();
     });
     try {
       watchedShortPercents = (await global.YAWTWatchedShorts.loadRecord()).percents;
@@ -1258,7 +1356,12 @@
       if (areaName !== "local" || !changes[global.YAWTWatchedShorts.STORAGE_KEY]) {
         return;
       }
-      watchedShortPercents = changes[global.YAWTWatchedShorts.STORAGE_KEY].newValue?.percents ?? {};
+      const nextPercents = changes[global.YAWTWatchedShorts.STORAGE_KEY].newValue?.percents ?? {};
+      const previousPercents = changes[global.YAWTWatchedShorts.STORAGE_KEY].oldValue?.percents ?? {};
+      if (Object.keys(nextPercents).length === Object.keys(previousPercents).length &&
+          Object.keys(nextPercents).every((id) => nextPercents[id] === previousPercents[id])) return;
+      watchedShortPercents = nextPercents;
+      shortsRefreshIterator = shortsRoots.values();
       scheduleScan();
     });
     document.addEventListener("timeupdate", (event) => {
@@ -1271,8 +1374,7 @@
         flushPlayback();
       }
     });
-    scanPage();
-    scheduleScan();
+    refreshAll(true);
     ensureWatchedShortsSync();
   }
 
