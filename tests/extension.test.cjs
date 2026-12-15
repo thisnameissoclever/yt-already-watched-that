@@ -365,7 +365,7 @@ test("appended Home and channel Shorts cards filter after the initial rendering 
       return new Promise((resolve) => requestAnimationFrame(() => {
         resolve(Object.fromEntries(ids.map((id) => {
           const item = document.getElementById(id);
-          const link = item.querySelector("a[href]");
+          const link = item.querySelector("h3 a[href]") ?? item.querySelector("a[href]");
           return [id, {
             managed: item.getAttribute("data-yawt-managed"),
             hidden: item.getAttribute("data-yawt-hidden"),
@@ -392,7 +392,6 @@ test("appended Home and channel Shorts cards filter after the initial rendering 
     await openYouTube("/", '<div id="home-feed"></div>');
     await assertAppendedCards("#home-feed", homeCards);
 
-    await setSettings({ enabledOnChannelVideos: true });
     await openYouTube("/@fixture/shorts", '<div id="channel-shorts"></div>');
     await assertAppendedCards("#channel-shorts", channelCards);
   } finally {
