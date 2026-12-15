@@ -325,6 +325,85 @@ test("channel Videos scrolling classifies new cards without rewriting unchanged 
   }), []);
 });
 
+test("appended Home and channel Shorts cards filter after the initial rendering callback", async () => {
+  const homeCards = [
+    { id: "regular11111", markup: card("ytd-rich-item-renderer", "regular11111", "lockup", 90),
+      title: "regular11111", href: "/watch?v=regular11111", watched: true },
+    { id: "regular22222", markup: card("ytd-rich-item-renderer", "regular22222", "lockup", null),
+      title: "regular22222", href: "/watch?v=regular22222", watched: false },
+    { id: "short111111", markup: short("short111111"),
+      title: "Short", href: "/shorts/short111111", watched: true },
+    { id: "short222222", markup: short("short222222"),
+      title: "Short", href: "/shorts/short222222", watched: false },
+  ];
+  const channelCards = [
+    { id: "short333333", markup: short("short333333"),
+      title: "Short", href: "/shorts/short333333", watched: true },
+    { id: "short444444", markup: short("short444444"),
+      title: "Short", href: "/shorts/short444444", watched: false },
+  ];
+  const allCards = [...homeCards, ...channelCards];
+  const assertAppendedCards = async (containerSelector, cards) => {
+    const snapshot = await assertFirstFrame(containerSelector, cards.map((item) => item.markup).join(""),
+      cards.map((item) => item.id));
+    for (const item of cards) {
+      assert.equal(snapshot[item.id].managed, null);
+      assert.equal(snapshot[item.id].hidden, null);
+      assert.equal(snapshot[item.id].title, item.title);
+      assert.equal(snapshot[item.id].href, item.href);
+    }
+    for (const item of cards) {
+      await youtube.locator("#" + item.id + '[data-yawt-managed="true"]').waitFor({ state: "attached" });
+      await expectHidden(item.id, item.watched);
+    }
+  };
+  const assertFirstFrame = async (containerSelector, markup, ids) => {
+    await youtube.bringToFront();
+    const observation = await youtube.evaluate(({ containerSelector, markup, ids }) => {
+      const container = document.querySelector(containerSelector);
+      container.insertAdjacentHTML("beforeend", markup);
+      return new Promise((resolve) => requestAnimationFrame(() => {
+        resolve(Object.fromEntries(ids.map((id) => {
+          const item = document.getElementById(id);
+          const link = item.querySelector("h3 a[href]") ?? item.querySelector("a[href]");
+          return [id, {
+            managed: item.getAttribute("data-yawt-managed"),
+            hidden: item.getAttribute("data-yawt-hidden"),
+            title: link.textContent.trim(),
+            href: link.getAttribute("href"),
+          }];
+        })));
+      }));
+    }, { containerSelector, markup, ids });
+    return observation;
+  };
+
+  const settingKeys = ["thresholdPercent", "showShortsPublishDates", "enabledOnHome", "enabledOnChannelVideos"];
+  const originalSettings = await options.evaluate((keys) => chrome.storage.sync.get(keys), settingKeys);
+  const originalShorts = await options.evaluate(async () => {
+    const stored = await chrome.storage.local.get("watchedShorts");
+    return stored.watchedShorts;
+  });
+  await storeShorts(Object.fromEntries(allCards.filter((item) => item.watched && item.href.startsWith("/shorts/"))
+    .map((item) => [item.id, 100])));
+  await setSettings({ thresholdPercent: 70, showShortsPublishDates: false,
+    enabledOnHome: true, enabledOnChannelVideos: true });
+  try {
+    await openYouTube("/", '<div id="home-feed"></div>');
+    await assertAppendedCards("#home-feed", homeCards);
+
+    await openYouTube("/@fixture/shorts", '<div id="channel-shorts"></div>');
+    await assertAppendedCards("#channel-shorts", channelCards);
+  } finally {
+    await options.evaluate(async ({ originalSettings, originalShorts, settingKeys }) => {
+      await chrome.storage.sync.remove(settingKeys);
+      await chrome.storage.sync.set(originalSettings);
+      if (originalShorts === undefined) await chrome.storage.local.remove("watchedShorts");
+      else await chrome.storage.local.set({ watchedShorts: originalShorts });
+    }, { originalSettings, originalShorts, settingKeys });
+  }
+});
+
 test("channel Videos keeps the popup count correct when a hidden card moves and is recycled", async () => {
   await setSettings({ thresholdPercent: 70, enabledOnChannelVideos: true });
   await openYouTube("/@fixture/videos", '<div id="first">' +
@@ -774,6 +853,10 @@ test("history sync stores browse Shorts and a failed page keeps them", async () 
     await openYouTube("/", '<script>window.fixture={"INNERTUBE_API_KEY":"fixture",' +
       '"INNERTUBE_CLIENT_VERSION":"fixture","SESSION_INDEX":0};</script>' + short("ReelShort11"));
     await expectHidden("ReelShort11", true);
+    await options.waitForFunction(async () => {
+      const { watchedShorts } = await chrome.storage.local.get("watchedShorts");
+      return watchedShorts?.percents?.ReelShort11 === 100 && watchedShorts.syncLockUntil === 0;
+    }, undefined, { polling: 25 });
     assert.equal(browseRequests[0].browseId, "FEhistory");
     assert.equal(browseRequests[1].continuation, "page-2");
     assert.equal(browseHeaders.length >= 2, true);
@@ -864,6 +947,10 @@ test("channel Shorts respect dated history across continuation pages", async () 
     await openYouTube("/@albertatech/shorts", '<script>window.fixture={"INNERTUBE_API_KEY":"fixture",' +
       '"INNERTUBE_CLIENT_VERSION":"fixture"};</script>' + wrapper("RecentShort") + wrapper("OlderShort1"));
     await expectHidden("card_RecentShort", true);
+    await options.waitForFunction(async () => {
+      const { watchedShorts } = await chrome.storage.local.get("watchedShorts");
+      return watchedShorts?.backfillComplete && watchedShorts.coveredThroughDay && watchedShorts.syncLockUntil === 0;
+    }, undefined, { polling: 25 });
     await expectHidden("card_OlderShort1", false);
     assert.equal(browseRequests.length, 2);
     assert.equal(browseRequests[0].browseId, "FEhistory");

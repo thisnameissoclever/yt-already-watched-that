@@ -74,6 +74,7 @@
   let playbackVideoId = null;
   let lastPlaybackWriteAt = 0;
   let scanTimerId = null;
+  let scanFrameId = null;
   const candidateRoots = new Set();
   const hiddenRoots = new Set();
   const shortsRoots = new Set();
@@ -1242,7 +1243,26 @@
   }
 
   function scheduleScan(delay = 100) {
-    if (scanTimerId === null) scanTimerId = global.setTimeout(scanPage, delay);
+    if (scanTimerId !== null || scanFrameId !== null) return;
+    if (document.visibilityState === "hidden") {
+      scanTimerId = global.setTimeout(runHiddenScan, delay);
+      return;
+    }
+    scanFrameId = global.requestAnimationFrame(() => {
+      scanFrameId = null;
+      // Use a separate task so Chrome can render before filtering.
+      scanTimerId = global.setTimeout(scanPage, 0);
+    });
+  }
+
+  function runHiddenScan() {
+    if (document.visibilityState !== "hidden") {
+      // A background timer can fire after the tab becomes visible.
+      scanTimerId = null;
+      scheduleScan(0);
+      return;
+    }
+    scanPage();
   }
 
   function attachNavigationListeners() {
@@ -1300,6 +1320,18 @@
       childList: true, subtree: true, characterData: true, attributes: true,
       attributeFilter: ["style", "href", "selected", "current", "aria-current"],
     });
+  }
+
+  function handleVisibilityChange() {
+    if (document.visibilityState !== "hidden") return;
+    flushPlayback();
+    if (scanFrameId === null && scanTimerId === null) return;
+
+    if (scanFrameId !== null) global.cancelAnimationFrame(scanFrameId);
+    if (scanTimerId !== null) global.clearTimeout(scanTimerId);
+    scanFrameId = null;
+    scanTimerId = null;
+    scheduleScan(0);
   }
 
   function attachMessageListener() {
@@ -1369,11 +1401,7 @@
         onShortsTimeUpdate(event.target);
       }
     }, true);
-    document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "hidden") {
-        flushPlayback();
-      }
-    });
+    document.addEventListener("visibilitychange", handleVisibilityChange);
     refreshAll(true);
     ensureWatchedShortsSync();
   }
