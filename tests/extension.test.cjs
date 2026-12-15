@@ -353,7 +353,7 @@ test("appended Home and channel Shorts cards filter after the initial rendering 
       assert.equal(snapshot[item.id].href, item.href);
     }
     for (const item of cards) {
-      await youtube.locator("#" + item.id + '[data-yawt-managed="true"]').waitFor();
+      await youtube.locator("#" + item.id + '[data-yawt-managed="true"]').waitFor({ state: "attached" });
       await expectHidden(item.id, item.watched);
     }
   };
