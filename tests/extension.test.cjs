@@ -853,6 +853,10 @@ test("history sync stores browse Shorts and a failed page keeps them", async () 
     await openYouTube("/", '<script>window.fixture={"INNERTUBE_API_KEY":"fixture",' +
       '"INNERTUBE_CLIENT_VERSION":"fixture","SESSION_INDEX":0};</script>' + short("ReelShort11"));
     await expectHidden("ReelShort11", true);
+    await options.waitForFunction(async () => {
+      const { watchedShorts } = await chrome.storage.local.get("watchedShorts");
+      return watchedShorts?.percents?.ReelShort11 === 100 && watchedShorts.syncLockUntil === 0;
+    }, undefined, { polling: 25 });
     assert.equal(browseRequests[0].browseId, "FEhistory");
     assert.equal(browseRequests[1].continuation, "page-2");
     assert.equal(browseHeaders.length >= 2, true);
@@ -943,6 +947,10 @@ test("channel Shorts respect dated history across continuation pages", async () 
     await openYouTube("/@albertatech/shorts", '<script>window.fixture={"INNERTUBE_API_KEY":"fixture",' +
       '"INNERTUBE_CLIENT_VERSION":"fixture"};</script>' + wrapper("RecentShort") + wrapper("OlderShort1"));
     await expectHidden("card_RecentShort", true);
+    await options.waitForFunction(async () => {
+      const { watchedShorts } = await chrome.storage.local.get("watchedShorts");
+      return watchedShorts?.backfillComplete && watchedShorts.coveredThroughDay && watchedShorts.syncLockUntil === 0;
+    }, undefined, { polling: 25 });
     await expectHidden("card_OlderShort1", false);
     assert.equal(browseRequests.length, 2);
     assert.equal(browseRequests[0].browseId, "FEhistory");

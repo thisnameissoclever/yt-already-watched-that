@@ -14,6 +14,8 @@ A signed-in history response included an item section without a list of videos. 
 
 Test an empty dated section between populated days and at a page boundary. Check that the scan uses populated rows to establish the cutoff, retains the dates of overlapping pages, and makes no new history request on a fresh reopen.
 
+A Short can hide as soon as its history page is saved. Before asserting the total number of requests, wait for the history scan to finish.
+
 ## Test history upgrades from the state a previous release saved
 
 Version 1.0.6 could save a link to the next history page while retaining an earlier flag that the scan was complete. The sync loop obeyed the flag and skipped the link. Both channel tabs used the same local list, so changing the card selector would have missed the cause.
