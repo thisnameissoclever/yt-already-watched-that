@@ -6,6 +6,8 @@ After 1.0.8, Tim reported that newly loaded channel videos appeared without titl
 
 When changing feed filtering, append new cards to a populated grid, then hydrate their titles and progress markers. Check that earlier cards receive no new attribute writes, newly watched cards hide, and unwatched titles stay visible. Track selector calls per append separately from elapsed time and test the reported page when possible. Synthetic selector counts alone cannot establish the cause of a desktop freeze.
 
+A timer can fire before Chrome gets a rendering opportunity. Check the ordering with a controlled frame callback and a separate task. Cover what happens when the tab goes into the background while the extension is waiting for a frame.
+
 ## Include empty day sections in Watch History fixtures
 
 A signed-in history response included an item section without a list of videos. Version 1.0.7 treated the section as an unreadable history entry and paused at that page. YouTube also returned an empty October 13 section at the end of one page and October 21 at the start of the next. Using the preceding heading to infer the year put those October 21 watches in the previous year.
