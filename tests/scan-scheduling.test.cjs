@@ -51,6 +51,7 @@ async function loadScheduler(visibilityState = "visible") {
     requestAnimationFrame: (callback) => register(frames, callback),
     cancelAnimationFrame: (id) => frames.delete(id),
     setTimeout: (callback) => register(timers, callback),
+    clearTimeout: (id) => timers.delete(id),
     YAWTSettings: {
       DEFAULT_SETTINGS: {},
       getPageScope: () => "home",
@@ -114,4 +115,18 @@ test("a scan waiting for a frame switches to a timer when its document becomes h
   scheduler.timer();
   assert.equal(scheduler.scans, 1);
   assert.equal(scheduler.frames.size, 0);
+});
+
+test("returning to the foreground after a frame queues a fresh rendering opportunity", async () => {
+  const scheduler = await loadScheduler();
+  scheduler.frame();
+  scheduler.show("hidden");
+  scheduler.mutate();
+  scheduler.show("visible");
+  scheduler.timer();
+  assert.equal(scheduler.scans, 0);
+  assert.equal(scheduler.frames.size, 1);
+  scheduler.frame();
+  scheduler.timer();
+  assert.equal(scheduler.scans, 1);
 });

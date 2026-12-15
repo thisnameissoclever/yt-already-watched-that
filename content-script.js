@@ -1323,14 +1323,15 @@
   }
 
   function handleVisibilityChange() {
-    if (document.visibilityState === "hidden") {
-      flushPlayback();
-      if (scanFrameId !== null) {
-        global.cancelAnimationFrame(scanFrameId);
-        scanFrameId = null;
-        scheduleScan(0);
-      }
-    }
+    if (document.visibilityState !== "hidden") return;
+    flushPlayback();
+    if (scanFrameId === null && scanTimerId === null) return;
+
+    if (scanFrameId !== null) global.cancelAnimationFrame(scanFrameId);
+    if (scanTimerId !== null) global.clearTimeout(scanTimerId);
+    scanFrameId = null;
+    scanTimerId = null;
+    scheduleScan(0);
   }
 
   function attachMessageListener() {
